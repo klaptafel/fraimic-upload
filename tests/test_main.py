@@ -82,6 +82,7 @@ def test_configure_then_status_reflects_it(monkeypatch):
             "contrast": 1.0,
             "saturation": 1.0,
             "device_snapshot": None,
+            "online": None,
         }
 
 
@@ -529,6 +530,69 @@ def test_send_logs_a_failed_entry_on_frame_error(monkeypatch):
     assert len(entries) == 1
     assert entries[0]["kind"] == "send_failed"
     assert entries[0]["message"] == "the frame said no"
+
+
+def test_send_success_reports_online_and_persists_it(monkeypatch):
+    async def fake_upload_image(session, host, bin_data):
+        return {}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        res = client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+        assert res.json()["online"] is True
+
+        status = client.get("/api/status").json()
+    assert status["online"] is True
+
+
+def test_send_frame_error_still_reports_online_true(monkeypatch):
+    """The frame answered (just with an error), so it's awake -- only a
+    genuine connection failure means unreachable."""
+    from fraimic_upload.app import frame_api
+
+    async def fake_upload_image(session, host, bin_data):
+        raise frame_api.FrameError("the frame said no")
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        res = client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+    assert res.json()["online"] is True
+
+
+def test_send_unreachable_reports_online_false(monkeypatch):
+    async def fake_upload_waiting_for_frame(session, host, bin_data):
+        raise TimeoutError()
+
+    monkeypatch.setattr(
+        "fraimic_upload.app.main.frame_api.upload_waiting_for_frame", fake_upload_waiting_for_frame
+    )
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        res = client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+        assert res.json()["online"] is False
+
+        status = client.get("/api/status").json()
+    assert status["online"] is False
 
 
 def test_activity_log_is_scoped_to_the_active_frame(monkeypatch):

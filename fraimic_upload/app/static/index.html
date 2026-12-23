@@ -280,6 +280,32 @@
   }
   #frameEmpty svg { width: 34px; height: 34px; margin-bottom: 0.4rem; opacity: 0.6; }
 
+  /* The real frame's own status LED: centered in the bottom mat strip
+     (confirmed against a real unit -- not the bottom-right corner, that's
+     a separate, unrelated hidden touch zone for the frame's own voice
+     feature, nothing to do with this app). Hidden by default: off is the
+     frame's own normal "nothing to report" look, matching how understated
+     it is on the real object. Position set dynamically in
+     applyFramePhysical, same as frameScreen's own inset. */
+  #frameLed {
+    position: absolute;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: none;
+  }
+  #frameLed.on, #frameLed.processing {
+    display: block;
+    background: #fff;
+    box-shadow: 0 0 4px 1px rgba(255, 255, 255, 0.85);
+  }
+  #frameLed.processing { animation: led-pulse 2.6s ease-in-out infinite; }
+  @keyframes led-pulse {
+    0%, 100% { opacity: 0.25; }
+    50% { opacity: 1; }
+  }
+
   #setup p.lead { color: var(--ink-muted); margin-top: 0; }
   #setup input {
     width: 100%;
@@ -368,6 +394,7 @@
               <div>Choose a photo to preview it here</div>
             </div>
           </div>
+          <div id="frameLed"></div>
         </div>
       </div>
       <div id="previewStatus"></div>
@@ -454,6 +481,23 @@ function applyFramePhysical(panelSize) {
   $("frameScreen").style.bottom = `${phys.marginY * 100}%`;
   $("frameScreen").style.left = `${phys.marginX * 100}%`;
   $("frameScreen").style.right = `${phys.marginX * 100}%`;
+  // Vertically centered within the bottom mat strip (the gap below
+  // frameScreen), not pinned to frameScreen's own bottom edge.
+  $("frameLed").style.bottom = `${(phys.marginY / 2) * 100}%`;
+  $("frameLed").style.transform = "translate(-50%, 50%)";
+}
+
+// "hidden": the frame's normal, nothing-to-report look (also what's shown
+// before anything is known yet, e.g. right after opening the page).
+// "online": solid white, confirmed live against a real unit as what the
+// frame shows while it's awake and reachable. "processing": slow white
+// pulse, matches fraimic.com's own documented "processing/installing"
+// LED state, used here for the window while a photo is actually being
+// converted and sent.
+function setLed(state) {
+  const el = $("frameLed");
+  el.classList.toggle("on", state === "online");
+  el.classList.toggle("processing", state === "processing");
 }
 
 const BATTERY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 10v4" stroke-linecap="round"/></svg>';
@@ -491,6 +535,25 @@ function showPreviewImage(show) {
   $("frameEmpty").style.display = show ? "none" : "block";
 }
 
+// The frame's own next_refresh has no timezone in it -- it's the
+// frame's local clock, which it syncs to whatever set it up in the
+// first place, so this assumes that's the same local time this browser
+// is in (same assumption ha-fraimic's own sensor.py makes for Home
+// Assistant's configured timezone). A bare day+time instead of a
+// countdown: unlike a push notification read once, this renders fresh
+// on every page load, so "in 6 hours" would only be accurate at the
+// exact moment it's read, not stale in the way a notification's text
+// would be.
+function formatNextRefresh(iso) {
+  const date = new Date(iso);
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const dayDiff = Math.round((new Date(date.toDateString()) - new Date(new Date().toDateString())) / 86400000);
+  if (dayDiff === 0) return `Today, ${time}`;
+  if (dayDiff === 1) return `Tomorrow, ${time}`;
+  if (dayDiff > 1 && dayDiff < 7) return `${date.toLocaleDateString([], { weekday: "long" })}, ${time}`;
+  return `${date.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+}
+
 function relativeTime(iso) {
   const diffMs = Date.now() - new Date(iso).getTime();
   const minutes = Math.round(diffMs / 60000);
@@ -520,7 +583,7 @@ function renderDeviceSnapshot(snapshot) {
   if (snapshot.wifi_rssi != null) rows.push(["Wifi signal", `${snapshot.wifi_rssi} dBm`]);
   if (snapshot.battery_voltage_mv != null) rows.push(["Battery voltage", `${(snapshot.battery_voltage_mv / 1000).toFixed(2)} V`]);
   if (snapshot.charging != null) rows.push(["Charging", snapshot.charging ? "Yes" : "No"]);
-  if (snapshot.next_refresh) rows.push(["Next scheduled refresh", snapshot.next_refresh]);
+  if (snapshot.next_refresh) rows.push(["Next scheduled refresh", formatNextRefresh(snapshot.next_refresh)]);
   $("frameDetails").innerHTML = rows.map(([label, value]) =>
     `<div><dt>${label}</dt><dd>${value}</dd></div>`
   ).join("");
@@ -564,6 +627,7 @@ async function refreshFrameInfo() {
     const res = await fetch("api/refresh_frame_info", { method: "POST" });
     const data = await res.json();
     renderDeviceSnapshot(data.device_snapshot);
+    setLed(data.ok ? "online" : "hidden");
   } catch (err) {
     // Best-effort only -- whatever was already rendered from /api/status
     // stays on screen.
@@ -640,6 +704,7 @@ async function refreshStatus() {
       ? `${data.panel_size}" frame at ${data.host.replace(/^https?:\/\//, "")}`
       : `Frame at ${data.host.replace(/^https?:\/\//, "")}`;
     renderDeviceSnapshot(data.device_snapshot);
+    setLed(data.online ? "online" : "hidden");
     refreshFrameInfo(); // best-effort live refresh, doesn't block rendering
 
     // The real frame/mat/screen proportions for this panel size -- shapes
@@ -714,6 +779,7 @@ $("sendBtn").addEventListener("click", async () => {
   // up to 10 minutes) instead of failing right away -- so this status
   // line may need to stay up a lot longer than a normal send.
   setStatus("status", "Converting and sending... (if the frame is asleep, this waits for it to wake up)", "");
+  setLed("processing");
 
   const opts = currentOptions();
   const body = new FormData();
@@ -727,6 +793,7 @@ $("sendBtn").addEventListener("click", async () => {
   try {
     const res = await fetch("api/send", { method: "POST", body });
     const data = await res.json();
+    setLed(data.online ? "online" : "hidden");
     if (data.ok) {
       setStatus("status", "Sent to the frame.", "ok");
       if (data.preview_png_base64) {
@@ -736,6 +803,8 @@ $("sendBtn").addEventListener("click", async () => {
       setStatus("status", data.message || "Something went wrong.", "error");
     }
   } catch (err) {
+    // Tells us nothing about the frame itself (this app's own server
+    // couldn't be reached) -- leave the LED as it was rather than guess.
     setStatus("status", "Could not reach this app's own server.", "error");
   } finally {
     $("sendBtn").disabled = !hasStagedPhoto;

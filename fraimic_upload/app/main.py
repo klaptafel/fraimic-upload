@@ -257,6 +257,11 @@ async def status() -> dict[str, Any]:
         # only, no network call here, so a page load never blocks on
         # reaching a possibly sleeping frame just to render its status.
         "device_snapshot": active["device_snapshot"],
+        # Last-known reachability (see activity_log.record_reachability) --
+        # drives the frame mockup's own status LED. None means never
+        # checked yet, treated the same as "offline" by the frontend (the
+        # LED just stays hidden either way).
+        "online": active.get("last_known_online"),
     }
 
 
@@ -449,11 +454,15 @@ async def send(
     try:
         await frame_api.upload_waiting_for_frame(session, active["host"], bin_data)
     except frame_api.FrameError as err:
+        # The frame answered (with an error), so it's awake -- only the
+        # ClientError/TimeoutError case below means genuinely unreachable.
+        activity_log.record_reachability(active["id"], online=True)
         activity_log.add(active["id"], "send_failed", str(err))
-        return JSONResponse({"ok": False, "message": str(err)}, status_code=502)
+        return JSONResponse({"ok": False, "online": True, "message": str(err)}, status_code=502)
     except (aiohttp.ClientError, TimeoutError):
+        activity_log.record_reachability(active["id"], online=False)
         activity_log.add(active["id"], "send_failed", _UNREACHABLE_MESSAGE)
-        return JSONResponse({"ok": False, "message": _UNREACHABLE_MESSAGE}, status_code=502)
+        return JSONResponse({"ok": False, "online": False, "message": _UNREACHABLE_MESSAGE}, status_code=502)
 
     config_store.save_conversion_settings(
         active["id"], fit, dither, orientation, brightness, contrast, saturation
@@ -466,10 +475,12 @@ async def send(
     # calling frame_api.get_info again here, keeping a manual send fast.
     snapshot = active["device_snapshot"]
     config_store.mark_synced(active["id"], snapshot["next_refresh"] if snapshot else None)
+    activity_log.record_reachability(active["id"], online=True)
     activity_log.add(active["id"], "sent", "Sent to frame.")
     return JSONResponse(
         {
             "ok": True,
+            "online": True,
             "preview_png_base64": base64.b64encode(preview_png).decode("ascii"),
         }
     )
