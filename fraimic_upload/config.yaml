@@ -1,5 +1,5 @@
 name: Fraimic Upload
-version: "0.2.2"
+version: "0.3.0"
 slug: fraimic_upload
 description: Upload a photo straight from your phone to a Fraimic e-ink frame
 url: https://github.com/klaptafel/fraimic-upload

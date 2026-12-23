@@ -5,6 +5,10 @@ detour needed.
 Talks to the frame directly over the local network (its own discovery,
 not Home Assistant's) -- see ../../../ha-fraimic's own README for the
 integration this is a companion to, not a replacement of.
+
+Supports more than one frame: each has its own name, settings, and staged
+photo (see config_store.py), with exactly one "active" at a time -- the
+one the photo picker/preview/send below operate on.
 """
 from __future__ import annotations
 
@@ -12,6 +16,7 @@ import asyncio
 import base64
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from . import config_store, discovery, frame_api
 from .const import DEFAULT_DEVICE_ORIENTATION, DEFAULT_DITHER, DEFAULT_FIT
-from .frame_types import FrameType, frame_type_for_size
+from .frame_types import FrameType, device_key_from_info, frame_type_for_size
 from .image_converter import convert_image
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,12 +40,13 @@ _UNREACHABLE_MESSAGE = (
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     app.state.session = aiohttp.ClientSession()
-    # The one photo currently staged for preview/send, kept in memory only
-    # (not written to /data -- re-upload after a restart is an acceptable
-    # tradeoff for not persisting someone's photo indefinitely). Single
-    # slot, no session/multi-user handling: this app assumes one person,
-    # one frame, one photo at a time, matching its own "eenvoud is key" brief.
-    app.state.staged_photo = None
+    # The photo currently staged for preview/send, per frame id, kept in
+    # memory only (not written to /data -- re-upload after a restart is
+    # an acceptable tradeoff for not persisting someone's photo
+    # indefinitely). No session/multi-user handling beyond that: this
+    # app assumes one person driving it at a time, matching its own
+    # "eenvoud is key" brief -- just possibly several frames.
+    app.state.staged_photos = {}
     try:
         yield
     finally:
@@ -69,6 +75,20 @@ async def _convert_staged(
     )
 
 
+def _build_snapshot(info: dict[str, Any], battery: dict[str, Any]) -> config_store.DeviceSnapshot:
+    wifi = info.get("wifi") or {}
+    display = info.get("display") or {}
+    return {
+        "battery_percent": battery.get("percent"),
+        "battery_voltage_mv": battery.get("voltage_mv"),
+        "charging": battery.get("charging"),
+        "wifi_rssi": wifi.get("rssi"),
+        "wifi_ip": wifi.get("ip"),
+        "next_refresh": display.get("next_refresh"),
+        "fetched_at": datetime.now(UTC).isoformat(),
+    }
+
+
 app = FastAPI(lifespan=_lifespan)
 
 
@@ -89,35 +109,94 @@ async def manifest() -> FileResponse:
 
 @app.get("/api/status")
 async def status() -> dict[str, Any]:
-    config = config_store.load_config()
-    if config is None:
+    frames = config_store.list_frames()
+    if not frames:
         return {"configured": False}
+
+    active = config_store.get_active_frame()
+    if active is None:
+        # Shouldn't normally happen (every add_frame call sets an active
+        # id if none existed), but fall back to an arbitrary frame rather
+        # than erroring if storage ever ends up in that state.
+        active = frames[0]
+        config_store.set_active_frame_id(active["id"])
+
+    frame_type = frame_type_for_size(active["panel_size"])
     return {
         "configured": True,
-        "host": config["host"],
-        "panel_size": config["panel_size"],
+        # Every known frame, for the tab bar -- just enough to render it
+        # and let the person pick one, not its full detail.
+        "frames": [{"id": f["id"], "name": f["name"], "panel_size": f["panel_size"]} for f in frames],
+        "active_frame_id": active["id"],
+        "host": active["host"],
+        "panel_size": active["panel_size"],
+        # The panel's native buffer shape -- lets the page draw a
+        # correctly-proportioned frame mockup (even before any photo is
+        # staged) instead of a generic rectangle.
+        "width": frame_type.width,
+        "height": frame_type.height,
         # The staged photo is server-side, shared by whoever opens this
         # page (no per-browser/session state) -- lets a fresh page load
         # (a different browser, a reload, re-opening the ingress panel)
-        # re-show the preview of whatever's already staged, instead of
-        # looking empty until a new photo is chosen.
-        "has_staged_photo": app.state.staged_photo is not None,
+        # re-show the preview of whatever's already staged for this
+        # frame, instead of looking empty until a new photo is chosen.
+        "has_staged_photo": active["id"] in app.state.staged_photos,
+        "fit": active["fit"],
+        "dither": active["dither"],
+        "orientation": active["orientation"],
+        # Whatever device telemetry was last successfully fetched for
+        # THIS frame (see /api/refresh_frame_info) -- read from disk
+        # only, no network call here, so a page load never blocks on
+        # reaching a possibly sleeping frame just to render its status.
+        "device_snapshot": active["device_snapshot"],
     }
+
+
+@app.post("/api/refresh_frame_info")
+async def refresh_frame_info() -> dict[str, Any]:
+    """Best-effort live refresh of the active frame's battery/wifi
+    telemetry. Tries once; on any failure (frame asleep/unreachable, as
+    is normal), falls back to whatever was last successfully fetched, so
+    the page always has something to show, just possibly old -- the
+    frontend is responsible for showing its age."""
+    active = config_store.get_active_frame()
+    if active is None:
+        return {"ok": False, "device_snapshot": None}
+
+    session: aiohttp.ClientSession = app.state.session
+    try:
+        info, battery = await asyncio.gather(
+            frame_api.get_info(session, active["host"]),
+            frame_api.get_battery(session, active["host"]),
+        )
+    except (aiohttp.ClientError, TimeoutError, frame_api.FrameError):
+        return {"ok": False, "device_snapshot": active["device_snapshot"]}
+
+    snapshot = _build_snapshot(info, battery)
+    config_store.save_device_snapshot(active["id"], snapshot)
+    return {"ok": True, "device_snapshot": snapshot}
 
 
 @app.post("/api/discover")
 async def discover() -> dict[str, Any]:
+    """Probes the local /24 for Fraimic frames, excluding ones already
+    added -- this is specifically for finding a *new* frame to add, not
+    for re-confirming one that's already configured."""
     session: aiohttp.ClientSession = app.state.session
     found = await discovery.scan_subnet(session)
-    return {
-        "candidates": [
+    known_ids = {f["id"] for f in config_store.list_frames()}
+    candidates = []
+    for item in found:
+        device_id = device_key_from_info(item["info"], item["ip"])
+        if device_id in known_ids:
+            continue
+        candidates.append(
             {
                 "host": item["ip"],
                 "panel_size": (item["info"].get("info_page") or {}).get("panel_size"),
             }
-            for item in found
-        ]
-    }
+        )
+    return {"candidates": candidates}
 
 
 @app.post("/api/configure")
@@ -131,8 +210,30 @@ async def configure(host: str = Form(...)) -> JSONResponse:
             status_code=400,
         )
     panel_size = (info.get("info_page") or {}).get("panel_size")
-    config_store.save_config({"host": normalized, "panel_size": panel_size})
-    return JSONResponse({"ok": True, "host": normalized, "panel_size": panel_size})
+    frame_id = device_key_from_info(info, normalized)
+    is_new = config_store.get_frame(frame_id) is None
+    frame = config_store.add_frame(frame_id, normalized, panel_size, name="New frame")
+    config_store.set_active_frame_id(frame_id)
+    return JSONResponse(
+        {"ok": True, "frame_id": frame["id"], "panel_size": panel_size, "is_new": is_new}
+    )
+
+
+@app.post("/api/activate_frame")
+async def activate_frame(frame_id: str = Form(...)) -> JSONResponse:
+    if config_store.get_frame(frame_id) is None:
+        return JSONResponse({"ok": False, "message": "Unknown frame."}, status_code=404)
+    config_store.set_active_frame_id(frame_id)
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/rename_frame")
+async def rename_frame(frame_id: str = Form(...), name: str = Form(...)) -> JSONResponse:
+    if config_store.get_frame(frame_id) is None:
+        return JSONResponse({"ok": False, "message": "Unknown frame."}, status_code=404)
+    name = name.strip() or "Frame"
+    config_store.rename_frame(frame_id, name)
+    return JSONResponse({"ok": True, "name": name})
 
 
 @app.post("/api/preview")
@@ -145,28 +246,30 @@ async def preview(
     """Converts and returns a preview PNG, without sending anything to the
     frame. `file` is only given the first time (or when choosing a new
     photo); every later call (just switching dither/fit/orientation)
-    omits it and reuses the already-staged photo from app.state."""
-    if file is not None:
-        app.state.staged_photo = await file.read()
-    if app.state.staged_photo is None:
-        return JSONResponse({"ok": False, "message": "Choose a photo first."}, status_code=400)
-
-    config = config_store.load_config()
-    if config is None:
+    omits it and reuses the already-staged photo for the active frame."""
+    active = config_store.get_active_frame()
+    if active is None:
         return JSONResponse(
             {"ok": False, "message": "No frame configured yet -- scan the network first."},
             status_code=400,
         )
-    frame_type = frame_type_for_size(config["panel_size"])
 
+    if file is not None:
+        app.state.staged_photos[active["id"]] = await file.read()
+    staged_photo = app.state.staged_photos.get(active["id"])
+    if staged_photo is None:
+        return JSONResponse({"ok": False, "message": "Choose a photo first."}, status_code=400)
+
+    frame_type = frame_type_for_size(active["panel_size"])
     try:
-        _, preview_png = await _convert_staged(app.state.staged_photo, frame_type, fit, dither, orientation)
+        _, preview_png = await _convert_staged(staged_photo, frame_type, fit, dither, orientation)
     except Exception:  # noqa: BLE001
         _LOGGER.exception("Could not convert staged photo")
         return JSONResponse(
             {"ok": False, "message": "Could not read this as an image."}, status_code=400
         )
 
+    config_store.save_conversion_settings(active["id"], fit, dither, orientation)
     return JSONResponse(
         {"ok": True, "preview_png_base64": base64.b64encode(preview_png).decode("ascii")}
     )
@@ -178,24 +281,23 @@ async def send(
     dither: str = Form(DEFAULT_DITHER),
     orientation: str = Form(DEFAULT_DEVICE_ORIENTATION),
 ) -> JSONResponse:
-    """Re-converts the already-staged photo with the current fit/dither/
-    orientation and sends it to the frame -- no file upload needed here,
-    /api/preview already staged it."""
-    if app.state.staged_photo is None:
-        return JSONResponse({"ok": False, "message": "Choose a photo first."}, status_code=400)
-
-    config = config_store.load_config()
-    if config is None:
+    """Re-converts the active frame's already-staged photo with the
+    current fit/dither/orientation and sends it to the frame -- no file
+    upload needed here, /api/preview already staged it."""
+    active = config_store.get_active_frame()
+    if active is None:
         return JSONResponse(
             {"ok": False, "message": "No frame configured yet -- scan the network first."},
             status_code=400,
         )
-    frame_type = frame_type_for_size(config["panel_size"])
 
+    staged_photo = app.state.staged_photos.get(active["id"])
+    if staged_photo is None:
+        return JSONResponse({"ok": False, "message": "Choose a photo first."}, status_code=400)
+
+    frame_type = frame_type_for_size(active["panel_size"])
     try:
-        bin_data, preview_png = await _convert_staged(
-            app.state.staged_photo, frame_type, fit, dither, orientation
-        )
+        bin_data, preview_png = await _convert_staged(staged_photo, frame_type, fit, dither, orientation)
     except Exception:  # noqa: BLE001
         _LOGGER.exception("Could not convert staged photo")
         return JSONResponse(
@@ -204,12 +306,13 @@ async def send(
 
     session: aiohttp.ClientSession = app.state.session
     try:
-        await frame_api.upload_image(session, config["host"], bin_data)
+        await frame_api.upload_image(session, active["host"], bin_data)
     except frame_api.FrameError as err:
         return JSONResponse({"ok": False, "message": str(err)}, status_code=502)
     except (aiohttp.ClientError, TimeoutError):
         return JSONResponse({"ok": False, "message": _UNREACHABLE_MESSAGE}, status_code=502)
 
+    config_store.save_conversion_settings(active["id"], fit, dither, orientation)
     return JSONResponse(
         {
             "ok": True,

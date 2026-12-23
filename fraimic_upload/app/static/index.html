@@ -7,106 +7,334 @@
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#3b82f6">
+<meta name="theme-color" content="#ED805F">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Fraimic">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
-  :root { color-scheme: light dark; }
+  /* Palette and type pairing taken from fraimic.com's own theme tokens
+     (not the gradient app icon): warm off-white / near-black / coral
+     accent, serif headline over a sans body. System font stacks stand
+     in for their Lora/Instrument Sans webfonts so this page has no
+     runtime dependency on an external font host. */
+  :root {
+    color-scheme: light dark;
+    --bg: #F7F2F2;
+    --surface: #FFFFFF;
+    --ink: #121212;
+    --ink-muted: #8f7570;
+    --accent: #ED805F;
+    --accent-ink: #FFFFFF;
+    --border: rgba(18, 18, 18, 0.13);
+    --bezel: #121212;
+    --screen: #ded6ce;
+    --warn: #b45309;
+    --error: #dc2626;
+    --ok: #16a34a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #181818;
+      --surface: #303030;
+      --ink: #F7F2F2;
+      --ink-muted: #b7a29c;
+      --border: rgba(247, 242, 242, 0.14);
+      --bezel: #000000;
+      --screen: #3a3a3a;
+    }
+  }
+  * { box-sizing: border-box; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    background: var(--bg);
     max-width: 480px;
-    margin: 2rem auto;
-    padding: 0 1rem;
+    margin: 0 auto;
+    padding: 1.5rem 1rem 3rem;
+    min-height: 100vh;
   }
-  h1 { font-size: 1.3rem; }
-  #preview {
-    width: 100%;
-    max-height: 60vh;
-    object-fit: contain;
-    border-radius: 8px;
-    background: #2228;
-    display: none;
-    margin: 1rem 0;
+  header {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 1.2rem;
   }
+  header img { width: 30px; height: 30px; border-radius: 7px; }
+  header h1 {
+    font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
+    font-size: 1.2rem;
+    font-weight: 500;
+    margin: 0;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1rem;
+  }
+  .card + .card { margin-top: 0.8rem; }
+
   button {
-    font-size: 1.1rem;
-    padding: 0.7rem 1.2rem;
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+    padding: 0.75rem 1.2rem;
     border-radius: 8px;
-    border: none;
-    background: #3b82f6;
-    color: white;
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: var(--accent-ink);
     cursor: pointer;
     width: 100%;
   }
-  button:disabled { opacity: 0.5; cursor: default; }
-  #status, #previewStatus { margin-top: 0.8rem; min-height: 1.4em; }
-  #status.error, #previewStatus.error { color: #dc2626; }
-  #status.ok, #previewStatus.ok { color: #16a34a; }
-  details { margin-top: 1.2rem; }
-  summary { cursor: pointer; }
-  #main label { display: block; margin-top: 0.6rem; font-size: 0.9rem; }
-  select { width: 100%; padding: 0.3rem; }
-  #setup { display: none; }
-  #setup input { width: 100%; padding: 0.5rem; margin: 0.5rem 0; box-sizing: border-box; }
-  #candidates button { margin-top: 0.4rem; background: #10b981; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.secondary {
+    background: transparent;
+    color: var(--ink);
+    border-color: var(--border);
+  }
+  button.link {
+    background: none;
+    border: none;
+    color: var(--ink-muted);
+    text-decoration: underline;
+    font-weight: 500;
+    font-size: 0.85rem;
+    width: auto;
+    padding: 0;
+  }
+
+  #status, #previewStatus { min-height: 1.3em; font-size: 0.9rem; }
+  #status.error, #previewStatus.error { color: var(--error); }
+  #status.ok, #previewStatus.ok { color: var(--ok); }
+  #previewStatus { text-align: center; margin-top: 0.6rem; color: var(--ink-muted); }
+  #status { margin-top: 0.7rem; }
+
+  #main label {
+    display: block;
+    margin-top: 0.8rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+  select {
+    width: 100%;
+    padding: 0.5rem;
+    margin-top: 0.25rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    font: inherit;
+    color: var(--ink);
+  }
+
+  /* Frame info card: what's connected, its battery/sync freshness at a
+     glance, and everything else behind one disclosure -- see the
+     design critique this was built from (information architecture,
+     not just visuals): glanceable facts stay outside, diagnostics stay
+     behind a tap. */
+  .frame-summary { font-size: 0.92rem; }
+  .frame-sync {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+    margin-top: 0.3rem;
+  }
+  .frame-sync.warn { color: var(--warn); }
+  .frame-sync svg { width: 15px; height: 15px; flex: none; }
+  #frameCard details { margin-top: 0.6rem; }
+  #frameCard summary {
+    cursor: pointer;
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+  }
+  #frameDetails {
+    margin: 0.6rem 0 0;
+    font-size: 0.85rem;
+  }
+  #frameDetails div { display: flex; justify-content: space-between; padding: 0.2rem 0; gap: 1rem; }
+  #frameDetails dt { color: var(--ink-muted); }
+  #frameDetails dd { margin: 0; text-align: right; }
+  #rescanBtn { margin-top: 0.7rem; }
+
+  .file-picker {
+    display: block;
+    text-align: center;
+    border: 1.5px dashed var(--border);
+    border-radius: 8px;
+    padding: 0.9rem;
+    cursor: pointer;
+    color: var(--ink-muted);
+    font-size: 0.9rem;
+  }
+  .file-picker input { display: none; }
+
+  /* The frame mockup: a dark bezel around the photo, shaped to the
+     configured panel's real aspect ratio -- so even before a photo is
+     chosen, this communicates the actual shape of the physical frame. */
+  #frameMockup {
+    margin-top: 1rem;
+    background: var(--bezel);
+    border-radius: 14px;
+    padding: 10px;
+  }
+  #frameScreen {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    border-radius: 4px;
+    background: var(--screen);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #preview { width: 100%; height: 100%; object-fit: contain; display: none; }
+  #frameEmpty {
+    text-align: center;
+    color: #8a7a72;
+    padding: 1.5rem;
+    font-size: 0.85rem;
+  }
+  #frameEmpty svg { width: 34px; height: 34px; margin-bottom: 0.4rem; opacity: 0.6; }
+
+  #setup p.lead { color: var(--ink-muted); margin-top: 0; }
+  #setup input {
+    width: 100%;
+    padding: 0.6rem;
+    margin: 0.6rem 0;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    font: inherit;
+    color: var(--ink);
+    box-sizing: border-box;
+  }
+  #candidates { margin: 0.6rem 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  #candidates button { background: var(--ink); }
+  #backToMainBtn { margin-bottom: 0.8rem; }
+
+  /* One tab per known frame, plus a "+" to add another -- switching
+     tabs is switching which frame the whole page below operates on. */
+  #frameTabs {
+    display: flex;
+    gap: 0.4rem;
+    overflow-x: auto;
+    margin-bottom: 0.8rem;
+    padding-bottom: 2px;
+  }
+  .tab {
+    flex: none;
+    width: auto;
+    padding: 0.45rem 0.9rem;
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    background: var(--surface);
+    color: var(--ink-muted);
+    border: 1px solid var(--border);
+  }
+  .tab.active { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .tab.add { color: var(--accent); border-color: var(--accent); background: transparent; }
 </style>
 </head>
 <body>
-  <h1>Fraimic Upload</h1>
+  <header>
+    <img src="icon.png" alt="">
+    <h1>Fraimic Upload</h1>
+  </header>
 
-  <div id="setup">
-    <p>No frame configured yet.</p>
-    <button id="scanBtn">Scan network</button>
-    <div id="candidates"></div>
-    <input id="manualHost" placeholder="Or type the frame's IP/hostname">
-    <button id="manualBtn">Use this address</button>
+  <div id="setup" class="card" style="display:none">
+    <button id="backToMainBtn" type="button" class="link" style="display:none">&larr; Back to your frames</button>
+
+    <div id="setupSearch">
+      <p id="searchStatus" class="lead">Searching for your Fraimic&hellip;</p>
+      <div id="candidates"></div>
+      <button id="scanBtn" class="secondary">Search again</button>
+      <input id="manualHost" placeholder="Or type the frame's IP/hostname">
+      <button id="manualBtn" class="secondary">Use this address</button>
+    </div>
+
+    <div id="setupNaming" style="display:none">
+      <p class="lead">Where does this frame hang?</p>
+      <input id="frameNameInput" placeholder="e.g. Living room">
+      <button id="saveNameBtn">Save</button>
+      <button id="skipNameBtn" type="button" class="link" style="margin-top:0.6rem">Skip for now</button>
+    </div>
   </div>
 
   <div id="main" style="display:none">
-    <input type="file" id="fileInput" accept="image/*">
-    <img id="preview">
-    <div id="previewStatus"></div>
+    <div id="frameTabs"></div>
 
-    <label>Fit
-      <select id="fit">
-        <option value="fill">Fill (crop to frame)</option>
-        <option value="fit">Fit (show whole photo)</option>
-      </select>
-    </label>
-    <label>Dithering
-      <select id="dither">
-        <option value="atkinson">Atkinson</option>
-        <option value="floyd_steinberg">Floyd-Steinberg</option>
-        <option value="ordered">Ordered</option>
-        <option value="burkes">Burkes</option>
-        <option value="stucki">Stucki</option>
-        <option value="sierra">Sierra</option>
-        <option value="sierra_lite">Sierra Lite</option>
-        <option value="jarvis_judice_ninke">Jarvis-Judice-Ninke</option>
-        <option value="none">None</option>
-      </select>
-    </label>
-    <label>Orientation
-      <select id="orientation">
-        <option value="portrait">Portrait</option>
-        <option value="landscape">Landscape</option>
-      </select>
-    </label>
+    <div id="frameCard" class="card">
+      <div id="frameSummary" class="frame-summary"></div>
+      <div id="frameSync" class="frame-sync"></div>
+      <details>
+        <summary>Frame details</summary>
+        <dl id="frameDetails"></dl>
+      </details>
+    </div>
 
-    <p><button id="sendBtn" disabled>Send to frame</button></p>
-    <div id="status"></div>
+    <div class="card">
+      <label class="file-picker" for="fileInput">
+        Choose a photo
+        <input type="file" id="fileInput" accept="image/*">
+      </label>
 
-    <details>
-      <summary>Advanced</summary>
-      <p><button id="rescanBtn" type="button">Use a different frame</button></p>
-    </details>
+      <div id="frameMockup">
+        <div id="frameScreen">
+          <img id="preview" alt="">
+          <div id="frameEmpty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 15l-5-5L5 19"/></svg>
+            <div>Choose a photo to preview it here</div>
+          </div>
+        </div>
+      </div>
+      <div id="previewStatus"></div>
+
+      <label>Crop
+        <select id="fit">
+          <option value="fill">Fill frame (crop photo)</option>
+          <option value="fit">Show full photo (no crop)</option>
+        </select>
+      </label>
+      <label>Dithering
+        <select id="dither">
+          <option value="atkinson">Atkinson</option>
+          <option value="floyd_steinberg">Floyd-Steinberg</option>
+          <option value="ordered">Ordered</option>
+          <option value="burkes">Burkes</option>
+          <option value="stucki">Stucki</option>
+          <option value="sierra">Sierra</option>
+          <option value="sierra_lite">Sierra Lite</option>
+          <option value="jarvis_judice_ninke">Jarvis-Judice-Ninke</option>
+          <option value="none">None</option>
+        </select>
+      </label>
+      <label>Orientation
+        <select id="orientation">
+          <option value="portrait">Portrait</option>
+          <option value="landscape">Landscape</option>
+        </select>
+      </label>
+
+      <p><button id="sendBtn" disabled>Send to frame</button></p>
+      <div id="status"></div>
+    </div>
   </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 let hasStagedPhoto = false;
+
+const BATTERY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 10v4" stroke-linecap="round"/></svg>';
+// Beyond this, "last synced" stops reading as routine (the frame just
+// slept through its usual wake cycle) and starts meaning something may
+// actually be wrong -- matches roughly a day of missed opportunities to
+// sync, not a single nap.
+const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 
 function setStatus(elId, message, kind) {
   const el = $(elId);
@@ -116,6 +344,57 @@ function setStatus(elId, message, kind) {
 
 function currentOptions() {
   return { fit: $("fit").value, dither: $("dither").value, orientation: $("orientation").value };
+}
+
+function showPreviewImage(show) {
+  $("preview").style.display = show ? "block" : "none";
+  $("frameEmpty").style.display = show ? "none" : "block";
+}
+
+function relativeTime(iso) {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const minutes = Math.round(diffMs / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+function renderDeviceSnapshot(snapshot) {
+  if (!snapshot) {
+    $("frameSync").textContent = "Not synced yet -- open “Frame details” to try.";
+    $("frameDetails").innerHTML = "";
+    return;
+  }
+  const ageMs = Date.now() - new Date(snapshot.fetched_at).getTime();
+  const stale = ageMs > STALE_AFTER_MS;
+  const battery = snapshot.battery_percent != null ? `${Math.round(snapshot.battery_percent)}% battery, ` : "";
+  $("frameSync").innerHTML = (stale ? "" : BATTERY_ICON) +
+    `<span>${battery}last synced ${relativeTime(snapshot.fetched_at)}</span>`;
+  $("frameSync").className = "frame-sync" + (stale ? " warn" : "");
+
+  const rows = [];
+  if (snapshot.wifi_ip) rows.push(["Wifi address", snapshot.wifi_ip]);
+  if (snapshot.wifi_rssi != null) rows.push(["Wifi signal", `${snapshot.wifi_rssi} dBm`]);
+  if (snapshot.battery_voltage_mv != null) rows.push(["Battery voltage", `${(snapshot.battery_voltage_mv / 1000).toFixed(2)} V`]);
+  if (snapshot.charging != null) rows.push(["Charging", snapshot.charging ? "Yes" : "No"]);
+  if (snapshot.next_refresh) rows.push(["Next scheduled refresh", snapshot.next_refresh]);
+  $("frameDetails").innerHTML = rows.map(([label, value]) =>
+    `<div><dt>${label}</dt><dd>${value}</dd></div>`
+  ).join("");
+}
+
+async function refreshFrameInfo() {
+  try {
+    const res = await fetch("api/refresh_frame_info", { method: "POST" });
+    const data = await res.json();
+    renderDeviceSnapshot(data.device_snapshot);
+  } catch (err) {
+    // Best-effort only -- whatever was already rendered from /api/status
+    // stays on screen.
+  }
 }
 
 // Converts (and, the first time or on a new photo, stages) the source
@@ -137,7 +416,7 @@ async function requestPreview(file) {
     const data = await res.json();
     if (data.ok) {
       $("preview").src = "data:image/png;base64," + data.preview_png_base64;
-      $("preview").style.display = "block";
+      showPreviewImage(true);
       hasStagedPhoto = true;
       setStatus("previewStatus", "", "");
     } else {
@@ -149,17 +428,62 @@ async function requestPreview(file) {
   $("sendBtn").disabled = !hasStagedPhoto;
 }
 
+function renderFrameTabs(data) {
+  $("frameTabs").innerHTML = "";
+  for (const frame of data.frames) {
+    const tab = document.createElement("button");
+    tab.className = "tab" + (frame.id === data.active_frame_id ? " active" : "");
+    tab.textContent = frame.name;
+    tab.addEventListener("click", () => {
+      if (frame.id !== data.active_frame_id) activateFrame(frame.id);
+    });
+    $("frameTabs").appendChild(tab);
+  }
+  const addTab = document.createElement("button");
+  addTab.className = "tab add";
+  addTab.textContent = "+";
+  addTab.title = "Add another frame";
+  addTab.addEventListener("click", showAddFrameFlow);
+  $("frameTabs").appendChild(addTab);
+}
+
 async function refreshStatus() {
   try {
     const res = await fetch("api/status");
     const data = await res.json();
+    hasAnyFrame = data.configured;
     $("setup").style.display = data.configured ? "none" : "block";
     $("main").style.display = data.configured ? "block" : "none";
-    if (data.configured && data.has_staged_photo) {
+    if (!data.configured) {
+      showAddFrameFlow();
+      return;
+    }
+
+    renderFrameTabs(data);
+    $("frameSummary").textContent = data.panel_size
+      ? `${data.panel_size}" frame at ${data.host.replace(/^https?:\/\//, "")}`
+      : `Frame at ${data.host.replace(/^https?:\/\//, "")}`;
+    renderDeviceSnapshot(data.device_snapshot);
+    refreshFrameInfo(); // best-effort live refresh, doesn't block rendering
+
+    // The panel's real aspect ratio -- shapes the frame mockup correctly
+    // even before any photo has been staged.
+    $("frameScreen").style.aspectRatio = `${data.width} / ${data.height}`;
+
+    // Restore the last-used settings so the visible dropdowns always
+    // match whatever the shown (or about-to-be-requested) preview was
+    // actually rendered with, instead of silently resetting to defaults.
+    $("fit").value = data.fit;
+    $("dither").value = data.dither;
+    $("orientation").value = data.orientation;
+
+    if (data.has_staged_photo) {
       // A photo is already staged server-side (from this or any other
       // browser/device) -- show its preview right away instead of
       // leaving the page looking empty until a new one is chosen.
       requestPreview(null);
+    } else {
+      showPreviewImage(false);
     }
   } catch (err) {
     // Fail open to the setup screen rather than leaving the page blank
@@ -216,26 +540,43 @@ $("sendBtn").addEventListener("click", async () => {
   }
 });
 
-$("scanBtn").addEventListener("click", async () => {
+let pendingFrameId = null;
+let hasAnyFrame = false;
+
+async function showAddFrameFlow() {
+  $("main").style.display = "none";
+  $("setup").style.display = "block";
+  $("setupSearch").style.display = "block";
+  $("setupNaming").style.display = "none";
+  $("backToMainBtn").style.display = hasAnyFrame ? "block" : "none";
+  await scanNow();
+}
+
+async function scanNow() {
   $("scanBtn").disabled = true;
-  $("candidates").textContent = "Scanning...";
+  $("searchStatus").textContent = "Searching for your Fraimic…";
+  $("candidates").innerHTML = "";
   try {
     const res = await fetch("api/discover", { method: "POST" });
     const data = await res.json();
-    $("candidates").innerHTML = "";
     if (!data.candidates.length) {
-      $("candidates").textContent = "Nothing found. Try typing the address instead.";
-    }
-    for (const c of data.candidates) {
-      const btn = document.createElement("button");
-      btn.textContent = c.host + (c.panel_size ? ` (${c.panel_size}")` : "");
-      btn.addEventListener("click", () => chooseHost(c.host));
-      $("candidates").appendChild(btn);
+      $("searchStatus").textContent =
+        "Couldn't find a Fraimic on your network. If it's asleep, tap it to wake it up, then search again.";
+    } else {
+      $("searchStatus").textContent = "Choose a frame:";
+      for (const c of data.candidates) {
+        const btn = document.createElement("button");
+        btn.textContent = c.host + (c.panel_size ? ` (${c.panel_size}")` : "");
+        btn.addEventListener("click", () => chooseHost(c.host));
+        $("candidates").appendChild(btn);
+      }
     }
   } finally {
     $("scanBtn").disabled = false;
   }
-});
+}
+
+$("scanBtn").addEventListener("click", scanNow);
 
 $("manualBtn").addEventListener("click", () => {
   const host = $("manualHost").value.trim();
@@ -247,17 +588,43 @@ async function chooseHost(host) {
   body.append("host", host);
   const res = await fetch("api/configure", { method: "POST", body });
   const data = await res.json();
-  if (data.ok) {
-    await refreshStatus();
+  if (!data.ok) {
+    $("searchStatus").textContent = data.message || "Could not reach that address.";
+    return;
+  }
+  if (data.is_new) {
+    pendingFrameId = data.frame_id;
+    $("setupSearch").style.display = "none";
+    $("setupNaming").style.display = "block";
+    $("frameNameInput").value = "";
+    $("frameNameInput").focus();
   } else {
-    $("candidates").textContent = data.message || "Could not reach that address.";
+    await refreshStatus();
   }
 }
 
-$("rescanBtn").addEventListener("click", async () => {
-  $("main").style.display = "none";
-  $("setup").style.display = "block";
-});
+async function finishNaming(name) {
+  if (name) {
+    const body = new FormData();
+    body.append("frame_id", pendingFrameId);
+    body.append("name", name);
+    await fetch("api/rename_frame", { method: "POST", body });
+  }
+  pendingFrameId = null;
+  await refreshStatus();
+}
+
+$("saveNameBtn").addEventListener("click", () => finishNaming($("frameNameInput").value.trim()));
+$("skipNameBtn").addEventListener("click", () => finishNaming(null));
+
+$("backToMainBtn").addEventListener("click", refreshStatus);
+
+async function activateFrame(frameId) {
+  const body = new FormData();
+  body.append("frame_id", frameId);
+  await fetch("api/activate_frame", { method: "POST", body });
+  await refreshStatus();
+}
 
 refreshStatus();
 </script>

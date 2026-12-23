@@ -14,6 +14,7 @@ DISCOVERY_PROBE_TIMEOUT = 1
 
 # API endpoints (relative to http://<host>)
 EP_INFO = "/api/info"
+EP_BATTERY = "/api/battery"
 EP_IMAGE = "/api/image"
 # An HTML admin page (not JSON) -- see frame_api.get_info_page for why we
 # scrape it (panel size isn't exposed anywhere in the JSON API).

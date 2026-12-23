@@ -19,19 +19,26 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("FRAIMIC_UPLOAD_DATA_DIR", str(tmp_path))
 
 
-def _fake_photo_bytes() -> bytes:
+def _fake_photo_bytes(color=(10, 20, 30)) -> bytes:
     buf = io.BytesIO()
-    Image.new("RGB", (40, 30), (10, 20, 30)).save(buf, format="JPEG")
+    Image.new("RGB", (40, 30), color).save(buf, format="JPEG")
     return buf.getvalue()
 
 
-def _configure_fake_frame(client, monkeypatch):
-    async def fake_probe_frame(session, host):
-        return {"info_page": {"panel_size": "13.3"}}
+def _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key=None):
+    """Adds and activates a frame at `host`, returning /api/configure's
+    response data (includes the new frame's id)."""
+    info = {"info_page": {"panel_size": "13.3"}}
+    if device_key:
+        info["device"] = {"device_key": device_key}
+
+    async def fake_probe_frame(session, probed_host):
+        return info
 
     monkeypatch.setattr("fraimic_upload.app.main.discovery.probe_frame", fake_probe_frame)
-    res = client.post("/api/configure", data={"host": "1.2.3.4"})
+    res = client.post("/api/configure", data={"host": host})
     assert res.status_code == 200
+    return res.json()
 
 
 def test_status_when_unconfigured():
@@ -52,22 +59,25 @@ def test_icon_and_manifest_are_served():
 
 
 def test_configure_then_status_reflects_it(monkeypatch):
-    async def fake_probe_frame(session, host):
-        return {"info_page": {"panel_size": "13.3"}}
-
-    monkeypatch.setattr("fraimic_upload.app.main.discovery.probe_frame", fake_probe_frame)
-
     with TestClient(app) as client:
-        res = client.post("/api/configure", data={"host": "1.2.3.4"})
-        assert res.status_code == 200
-        assert res.json() == {"ok": True, "host": "http://1.2.3.4", "panel_size": "13.3"}
+        configured = _configure_fake_frame(client, monkeypatch)
+        assert configured["is_new"] is True
+        frame_id = configured["frame_id"]
 
         res = client.get("/api/status")
         assert res.json() == {
             "configured": True,
+            "frames": [{"id": frame_id, "name": "New frame", "panel_size": "13.3"}],
+            "active_frame_id": frame_id,
             "host": "http://1.2.3.4",
             "panel_size": "13.3",
+            "width": 1200,
+            "height": 1600,
             "has_staged_photo": False,
+            "fit": "fill",
+            "dither": "atkinson",
+            "orientation": "portrait",
+            "device_snapshot": None,
         }
 
 
@@ -80,7 +90,128 @@ def test_configure_rejects_unreachable_host(monkeypatch):
     with TestClient(app) as client:
         res = client.post("/api/configure", data={"host": "1.2.3.4"})
     assert res.status_code == 400
-    assert config_store.load_config() is None
+    assert config_store.list_frames() == []
+
+
+def test_configure_same_frame_again_is_not_new(monkeypatch):
+    """Re-adding the same physical frame (same device_key) must not spawn
+    a duplicate entry or re-trigger the "name it" flow."""
+    with TestClient(app) as client:
+        first = _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="abc123")
+        again = _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="abc123")
+    assert again["is_new"] is False
+    assert again["frame_id"] == first["frame_id"]
+    assert len(config_store.list_frames()) == 1
+
+
+def test_adding_a_second_frame_keeps_the_first(monkeypatch):
+    with TestClient(app) as client:
+        first = _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="frame-a")
+        second = _configure_fake_frame(client, monkeypatch, host="5.6.7.8", device_key="frame-b")
+
+        status = client.get("/api/status").json()
+        assert {f["id"] for f in status["frames"]} == {first["frame_id"], second["frame_id"]}
+        # Configuring the second frame makes it the active one.
+        assert status["active_frame_id"] == second["frame_id"]
+
+
+def test_activate_frame_switches_which_one_is_active(monkeypatch):
+    with TestClient(app) as client:
+        first = _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="frame-a")
+        _configure_fake_frame(client, monkeypatch, host="5.6.7.8", device_key="frame-b")
+
+        res = client.post("/api/activate_frame", data={"frame_id": first["frame_id"]})
+        assert res.status_code == 200
+
+        status = client.get("/api/status").json()
+        assert status["active_frame_id"] == first["frame_id"]
+        assert status["host"] == "http://1.2.3.4"
+
+
+def test_activate_unknown_frame_returns_404(monkeypatch):
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        res = client.post("/api/activate_frame", data={"frame_id": "does-not-exist"})
+    assert res.status_code == 404
+
+
+def test_rename_frame(monkeypatch):
+    with TestClient(app) as client:
+        configured = _configure_fake_frame(client, monkeypatch)
+        res = client.post(
+            "/api/rename_frame", data={"frame_id": configured["frame_id"], "name": "Living room"}
+        )
+        assert res.status_code == 200
+
+        status = client.get("/api/status").json()
+        assert status["frames"][0]["name"] == "Living room"
+
+
+def test_discover_excludes_already_added_frames(monkeypatch):
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="frame-a")
+
+        async def fake_scan_subnet(session):
+            return [
+                {"ip": "1.2.3.4", "info": {"device": {"device_key": "frame-a"}, "info_page": {"panel_size": "13.3"}}},
+                {"ip": "9.9.9.9", "info": {"device": {"device_key": "frame-c"}, "info_page": {"panel_size": "31.5"}}},
+            ]
+
+        monkeypatch.setattr("fraimic_upload.app.main.discovery.scan_subnet", fake_scan_subnet)
+        res = client.post("/api/discover")
+
+    assert res.json() == {"candidates": [{"host": "9.9.9.9", "panel_size": "31.5"}]}
+
+
+def test_refresh_frame_info_fetches_and_persists_snapshot(monkeypatch):
+    async def fake_get_info(session, host, request_timeout=10):
+        return {"wifi": {"rssi": -55, "ip": "1.2.3.4"}, "display": {"next_refresh": "2026-12-24T07:00:00"}}
+
+    async def fake_get_battery(session, host, request_timeout=10):
+        return {"percent": 82, "voltage_mv": 4100, "charging": False}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info)
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_battery", fake_get_battery)
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        res = client.post("/api/refresh_frame_info")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["ok"] is True
+        snapshot = data["device_snapshot"]
+        assert snapshot["battery_percent"] == 82
+        assert snapshot["wifi_ip"] == "1.2.3.4"
+        assert snapshot["fetched_at"]
+
+        # Persisted -- a fresh status check reflects it without another
+        # live fetch.
+        status = client.get("/api/status").json()
+        assert status["device_snapshot"] == snapshot
+
+
+def test_refresh_frame_info_falls_back_to_last_known_on_failure(monkeypatch):
+    async def fake_get_info_ok(session, host, request_timeout=10):
+        return {"wifi": {"rssi": -60, "ip": "1.2.3.4"}, "display": {}}
+
+    async def fake_get_battery_ok(session, host, request_timeout=10):
+        return {"percent": 50}
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info_ok)
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_battery", fake_get_battery_ok)
+        first = client.post("/api/refresh_frame_info").json()
+        assert first["ok"] is True
+
+        async def fake_get_info_fails(session, host, request_timeout=10):
+            raise TimeoutError()
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info_fails)
+        second = client.post("/api/refresh_frame_info").json()
+
+    assert second["ok"] is False
+    assert second["device_snapshot"] == first["device_snapshot"]
 
 
 def test_preview_without_configured_frame_returns_400():
@@ -116,6 +247,46 @@ def test_status_reflects_staged_photo_for_any_client(monkeypatch):
         )
 
         assert client.get("/api/status").json()["has_staged_photo"] is True
+
+
+def test_status_remembers_last_used_conversion_settings(monkeypatch):
+    """A fresh status check (e.g. after reopening the page) must reflect
+    whatever fit/dither/orientation were last actually used, not silently
+    fall back to the hardcoded defaults."""
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        status = client.get("/api/status").json()
+        assert (status["fit"], status["dither"], status["orientation"]) == ("fill", "atkinson", "portrait")
+
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fit", "dither": "none", "orientation": "landscape"},
+        )
+
+        status = client.get("/api/status").json()
+        assert (status["fit"], status["dither"], status["orientation"]) == ("fit", "none", "landscape")
+
+
+def test_each_frame_keeps_its_own_staged_photo(monkeypatch):
+    with TestClient(app) as client:
+        first = _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="frame-a")
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+
+        second = _configure_fake_frame(client, monkeypatch, host="5.6.7.8", device_key="frame-b")
+        # The newly-active second frame has no staged photo of its own
+        # yet, even though the first one does.
+        assert client.get("/api/status").json()["has_staged_photo"] is False
+
+        client.post("/api/activate_frame", data={"frame_id": first["frame_id"]})
+        assert client.get("/api/status").json()["has_staged_photo"] is True
+
+        client.post("/api/activate_frame", data={"frame_id": second["frame_id"]})
+        assert client.get("/api/status").json()["has_staged_photo"] is False
 
 
 def test_preview_stages_photo_and_returns_preview(monkeypatch):
@@ -196,11 +367,9 @@ def test_uploading_a_new_photo_overwrites_the_staged_one(monkeypatch):
             data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
         )
 
-        buf = io.BytesIO()
-        Image.new("RGB", (40, 30), (200, 100, 50)).save(buf, format="JPEG")
         second = client.post(
             "/api/preview",
-            files={"file": ("photo2.jpg", buf.getvalue(), "image/jpeg")},
+            files={"file": ("photo2.jpg", _fake_photo_bytes((200, 100, 50)), "image/jpeg")},
             data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
         )
 

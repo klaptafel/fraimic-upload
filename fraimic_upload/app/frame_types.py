@@ -81,3 +81,12 @@ def panel_size_from_info(info: dict[str, Any]) -> str | None:
 def device_model_from_info(info: dict[str, Any]) -> str:
     """device_model_name(), reading panel_size out of a raw info dict."""
     return device_model_name(panel_size_from_info(info))
+
+
+def device_key_from_info(info: dict[str, Any], fallback_host: str) -> str:
+    """A stable id for this physical frame, for telling multiple frames
+    apart in storage -- prefers the frame's own hardware device_key, and
+    falls back to the host address when the firmware doesn't report one
+    (matches ha-fraimic's own config_flow.py `_device_key`)."""
+    key = (info.get("device") or {}).get("device_key")
+    return key or fallback_host

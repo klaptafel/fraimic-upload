@@ -1,6 +1,15 @@
-"""Persists the one configured frame (host + last-known panel size) across
-container restarts, as a small JSON file in the add-on's own /data
-directory (the standard HA add-on persistent-storage mount).
+"""Persists every configured frame (each with its own name, host, panel
+size, conversion settings, and last-known telemetry) across container
+restarts, as a small JSON file in the add-on's own /data directory (the
+standard HA add-on persistent-storage mount).
+
+Multiple frames are supported, each keyed by a stable id (its hardware
+device_key, or the host address as a fallback -- see
+frame_types.device_key_from_info). Exactly one is "active" at a time:
+that's the one the main screen's photo picker/preview/send all operate
+on. Each frame's own conversion settings and telemetry travel with it,
+not shared globally, since switching frames is meant to feel like
+switching to a genuinely separate device, not just changing an address.
 
 Deliberately not a Supervisor add-on "Option": those need a separate
 config page and a restart to apply, whereas this app's web page is meant
@@ -13,10 +22,34 @@ import os
 from pathlib import Path
 from typing import TypedDict
 
+from .const import DEFAULT_DEVICE_ORIENTATION, DEFAULT_DITHER, DEFAULT_FIT
 
-class FrameConfig(TypedDict):
+
+class DeviceSnapshot(TypedDict):
+    """The last-known device telemetry, fetched live from the frame when
+    reachable. Deliberately a small, fixed set -- the richer per-field HA
+    integration has many more diagnostic entities, but this app only
+    surfaces what's actually useful to glance at here (see
+    main.py's /api/refresh_frame_info)."""
+
+    battery_percent: float | None
+    battery_voltage_mv: float | None
+    charging: bool | None
+    wifi_rssi: float | None
+    wifi_ip: str | None
+    next_refresh: str | None
+    fetched_at: str
+
+
+class FrameRecord(TypedDict):
+    id: str
+    name: str
     host: str
     panel_size: str | None
+    fit: str
+    dither: str
+    orientation: str
+    device_snapshot: DeviceSnapshot | None
 
 
 def _config_path() -> Path:
@@ -25,21 +58,93 @@ def _config_path() -> Path:
     return Path(os.environ.get("FRAIMIC_UPLOAD_DATA_DIR", "/data")) / "frame.json"
 
 
-def load_config() -> FrameConfig | None:
+def _raw_data() -> dict:
     try:
         raw = _config_path().read_text()
     except FileNotFoundError:
-        return None
+        return {}
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict) or "host" not in data:
-        return None
-    return {"host": data["host"], "panel_size": data.get("panel_size")}
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-def save_config(config: FrameConfig) -> None:
+def _write(data: dict) -> None:
     path = _config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config))
+    path.write_text(json.dumps(data))
+
+
+def list_frames() -> list[FrameRecord]:
+    frames = _raw_data().get("frames") or {}
+    return list(frames.values())
+
+
+def get_frame(frame_id: str) -> FrameRecord | None:
+    frames = _raw_data().get("frames") or {}
+    return frames.get(frame_id)
+
+
+def add_frame(frame_id: str, host: str, panel_size: str | None, name: str) -> FrameRecord:
+    """Creates a new frame record with default conversion settings, or
+    (if frame_id already exists -- the same physical frame re-added,
+    e.g. after its IP changed) updates its host/panel_size in place while
+    preserving its existing name/settings/telemetry."""
+    data = _raw_data()
+    frames = data.setdefault("frames", {})
+    existing = frames.get(frame_id)
+    record: FrameRecord = {
+        "id": frame_id,
+        "name": existing["name"] if existing else name,
+        "host": host,
+        "panel_size": panel_size,
+        "fit": existing["fit"] if existing else DEFAULT_FIT,
+        "dither": existing["dither"] if existing else DEFAULT_DITHER,
+        "orientation": existing["orientation"] if existing else DEFAULT_DEVICE_ORIENTATION,
+        "device_snapshot": existing["device_snapshot"] if existing else None,
+    }
+    frames[frame_id] = record
+    data.setdefault("active_frame_id", frame_id)
+    _write(data)
+    return record
+
+
+def rename_frame(frame_id: str, name: str) -> None:
+    data = _raw_data()
+    frames = data.get("frames") or {}
+    if frame_id in frames:
+        frames[frame_id]["name"] = name
+        _write(data)
+
+
+def save_conversion_settings(frame_id: str, fit: str, dither: str, orientation: str) -> None:
+    data = _raw_data()
+    frames = data.get("frames") or {}
+    if frame_id in frames:
+        frames[frame_id].update(fit=fit, dither=dither, orientation=orientation)
+        _write(data)
+
+
+def save_device_snapshot(frame_id: str, snapshot: DeviceSnapshot) -> None:
+    data = _raw_data()
+    frames = data.get("frames") or {}
+    if frame_id in frames:
+        frames[frame_id]["device_snapshot"] = snapshot
+        _write(data)
+
+
+def get_active_frame_id() -> str | None:
+    return _raw_data().get("active_frame_id")
+
+
+def set_active_frame_id(frame_id: str) -> None:
+    data = _raw_data()
+    if frame_id in (data.get("frames") or {}):
+        data["active_frame_id"] = frame_id
+        _write(data)
+
+
+def get_active_frame() -> FrameRecord | None:
+    frame_id = get_active_frame_id()
+    return get_frame(frame_id) if frame_id else None

@@ -19,7 +19,7 @@ from typing import Any
 
 from aiohttp import ClientError, ClientSession
 
-from .const import DEFAULT_TIMEOUT, EP_IMAGE, EP_INFO, EP_INFO_PAGE
+from .const import DEFAULT_TIMEOUT, EP_BATTERY, EP_IMAGE, EP_INFO, EP_INFO_PAGE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -111,6 +111,12 @@ async def get_info(
     session: ClientSession, host: str, request_timeout: int = DEFAULT_TIMEOUT
 ) -> dict[str, Any]:
     return await _request_json(session, "GET", f"{host}{EP_INFO}", request_timeout=request_timeout)
+
+
+async def get_battery(
+    session: ClientSession, host: str, request_timeout: int = DEFAULT_TIMEOUT
+) -> dict[str, Any]:
+    return await _request_json(session, "GET", f"{host}{EP_BATTERY}", request_timeout=request_timeout)
 
 
 async def get_info_page(
