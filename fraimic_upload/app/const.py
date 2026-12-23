@@ -78,3 +78,10 @@ RESEND_GUARD_POLL_INTERVAL = 300
 # unchanged from ha-fraimic's own media_player.py, already proven there.
 WAKE_WAIT_TIMEOUT_SECONDS = 600
 WAKE_WAIT_INTERVAL_SECONDS = 30
+
+# How many activity log entries to keep in total (across every frame)
+# before the oldest start falling off.
+ACTIVITY_LOG_MAX_ENTRIES = 200
+# How many of those to actually return to the Activity dialog -- the
+# dialog shows the most recent slice, not the full backlog.
+ACTIVITY_LOG_DISPLAY_LIMIT = 50

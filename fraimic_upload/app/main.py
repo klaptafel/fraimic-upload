@@ -25,8 +25,9 @@ import aiohttp
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import config_store, discovery, frame_api
+from . import activity_log, config_store, discovery, frame_api
 from .const import (
+    ACTIVITY_LOG_DISPLAY_LIMIT,
     DEFAULT_BRIGHTNESS,
     DEFAULT_CONTRAST,
     DEFAULT_DEVICE_ORIENTATION,
@@ -135,7 +136,9 @@ async def _resend_guard_tick(app: FastAPI) -> None:
         try:
             info = await frame_api.get_info(session, frame["host"])
         except (aiohttp.ClientError, TimeoutError, frame_api.FrameError):
+            activity_log.record_reachability(frame["id"], online=False)
             continue  # asleep/unreachable, as normal -- this tick just skips it
+        activity_log.record_reachability(frame["id"], online=True)
 
         next_refresh = (info.get("display") or {}).get("next_refresh")
         if not next_refresh or next_refresh == frame.get("synced_as_of_next_refresh"):
@@ -160,8 +163,10 @@ async def _resend_guard_tick(app: FastAPI) -> None:
             await frame_api.upload_waiting_for_frame(session, frame["host"], bin_data)
         except Exception:  # noqa: BLE001
             _LOGGER.debug("Resend guard: resend to %s failed", frame["host"], exc_info=True)
+            activity_log.add(frame["id"], "auto_resend_failed", "Automatic resend failed.")
             continue
         config_store.mark_synced(frame["id"], next_refresh)
+        activity_log.add(frame["id"], "auto_resend", "Automatically resent after the frame's own scheduled refresh.")
 
 
 async def _resend_guard_loop(app: FastAPI) -> None:
@@ -273,11 +278,21 @@ async def refresh_frame_info() -> dict[str, Any]:
             frame_api.get_battery(session, active["host"]),
         )
     except (aiohttp.ClientError, TimeoutError, frame_api.FrameError):
+        activity_log.record_reachability(active["id"], online=False)
         return {"ok": False, "device_snapshot": active["device_snapshot"]}
 
+    activity_log.record_reachability(active["id"], online=True)
     snapshot = _build_snapshot(info, battery)
     config_store.save_device_snapshot(active["id"], snapshot)
     return {"ok": True, "device_snapshot": snapshot}
+
+
+@app.get("/api/activity_log")
+async def get_activity_log() -> dict[str, Any]:
+    active = config_store.get_active_frame()
+    if active is None:
+        return {"entries": []}
+    return {"entries": activity_log.list_for_frame(active["id"], limit=ACTIVITY_LOG_DISPLAY_LIMIT)}
 
 
 @app.post("/api/discover")
@@ -434,8 +449,10 @@ async def send(
     try:
         await frame_api.upload_waiting_for_frame(session, active["host"], bin_data)
     except frame_api.FrameError as err:
+        activity_log.add(active["id"], "send_failed", str(err))
         return JSONResponse({"ok": False, "message": str(err)}, status_code=502)
     except (aiohttp.ClientError, TimeoutError):
+        activity_log.add(active["id"], "send_failed", _UNREACHABLE_MESSAGE)
         return JSONResponse({"ok": False, "message": _UNREACHABLE_MESSAGE}, status_code=502)
 
     config_store.save_conversion_settings(
@@ -449,6 +466,7 @@ async def send(
     # calling frame_api.get_info again here, keeping a manual send fast.
     snapshot = active["device_snapshot"]
     config_store.mark_synced(active["id"], snapshot["next_refresh"] if snapshot else None)
+    activity_log.add(active["id"], "sent", "Sent to frame.")
     return JSONResponse(
         {
             "ok": True,

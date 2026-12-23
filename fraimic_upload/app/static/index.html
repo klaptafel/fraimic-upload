@@ -173,6 +173,43 @@
   #frameDetails dt { color: var(--ink-muted); }
   #frameDetails dd { margin: 0; text-align: right; }
   #rescanBtn { margin-top: 0.7rem; }
+  #activityBtn { margin-top: 0.6rem; }
+
+  /* Activity dialog: native <dialog> for the free backdrop/Esc-to-close/
+     focus-trap behavior, no hand-rolled overlay needed. */
+  dialog#activityDialog {
+    border: none;
+    border-radius: 10px;
+    padding: 1rem;
+    width: min(420px, 92vw);
+    background: var(--surface);
+    color: var(--ink);
+  }
+  dialog#activityDialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+  dialog#activityDialog h2 { margin: 0 0 0.7rem; font-size: 1.05rem; }
+  #activityLog {
+    list-style: none;
+    margin: 0 0 1rem;
+    padding: 0;
+    max-height: 60vh;
+    overflow-y: auto;
+    font-size: 0.85rem;
+  }
+  #activityLog li {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.8rem;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+  #activityLog li:last-child { border-bottom: none; }
+  #activityLog .activity-time { color: var(--ink-muted); flex: none; white-space: nowrap; font-size: 0.8rem; }
+  #activityLog li.kind-send_failed .activity-message,
+  #activityLog li.kind-auto_resend_failed .activity-message,
+  #activityLog li.kind-offline .activity-message { color: var(--error); }
+  #activityLog li.kind-online .activity-message { color: var(--ok); }
+  #activityEmpty { color: var(--ink-muted); font-size: 0.85rem; margin: 0 0 1rem; }
 
   /* Crop/dithering/orientation + the enhancement sliders: tucked away by
      default so the main flow stays "choose a photo, send it" -- most
@@ -318,6 +355,7 @@
         <summary>Frame details</summary>
         <dl id="frameDetails"></dl>
       </details>
+      <button id="activityBtn" type="button" class="link">Activity</button>
     </div>
 
     <div class="card">
@@ -383,6 +421,13 @@
       <div id="status"></div>
     </div>
   </div>
+
+  <dialog id="activityDialog">
+    <h2>Activity</h2>
+    <p id="activityEmpty" style="display:none">Nothing yet.</p>
+    <ul id="activityLog"></ul>
+    <button id="closeActivityBtn" type="button" class="secondary">Close</button>
+  </dialog>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -479,6 +524,39 @@ function renderDeviceSnapshot(snapshot) {
   $("frameDetails").innerHTML = rows.map(([label, value]) =>
     `<div><dt>${label}</dt><dd>${value}</dd></div>`
   ).join("");
+}
+
+// DOM methods, not innerHTML -- entries can include text the frame's own
+// API returned (send-failure messages), not just text this page wrote
+// itself, so it goes through textContent the same way setStatus already
+// does for frame-sourced error messages.
+function renderActivityLog(entries) {
+  const list = $("activityLog");
+  list.innerHTML = "";
+  $("activityEmpty").style.display = entries.length ? "none" : "block";
+  for (const entry of entries) {
+    const li = document.createElement("li");
+    li.className = "kind-" + entry.kind;
+    const message = document.createElement("span");
+    message.className = "activity-message";
+    message.textContent = entry.message;
+    const time = document.createElement("span");
+    time.className = "activity-time";
+    time.textContent = relativeTime(entry.ts);
+    li.append(message, time);
+    list.appendChild(li);
+  }
+}
+
+async function openActivityLog() {
+  $("activityDialog").showModal();
+  try {
+    const res = await fetch("api/activity_log");
+    const data = await res.json();
+    renderActivityLog(data.entries || []);
+  } catch (err) {
+    renderActivityLog([]);
+  }
 }
 
 async function refreshFrameInfo() {
@@ -744,11 +822,15 @@ $("skipNameBtn").addEventListener("click", () => finishNaming(null));
 $("backToMainBtn").addEventListener("click", refreshStatus);
 
 async function activateFrame(frameId) {
+  $("activityDialog").close(); // never show the previous frame's log under the new one
   const body = new FormData();
   body.append("frame_id", frameId);
   await fetch("api/activate_frame", { method: "POST", body });
   await refreshStatus();
 }
+
+$("activityBtn").addEventListener("click", openActivityLog);
+$("closeActivityBtn").addEventListener("click", () => $("activityDialog").close());
 
 refreshStatus();
 </script>

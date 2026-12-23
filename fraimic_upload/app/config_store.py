@@ -66,23 +66,32 @@ class FrameRecord(TypedDict):
     # main.py's resend-guard loop, which re-sends once this stops
     # matching the frame's current next_refresh.
     synced_as_of_next_refresh: str | None
+    # Whether the frame was reachable the last time anything checked
+    # (the resend guard's own poll, or a manual "Frame details" refresh).
+    # None means never checked yet -- see activity_log.record_reachability,
+    # which only logs an online/offline entry on an actual change away
+    # from a previously *known* state, never on this first unknown one.
+    last_known_online: bool | None
 
 
-def _data_dir() -> Path:
+def data_dir() -> Path:
     """Read the env var on every call, not once at import time, so tests
-    (and anything else that sets it late) can override it reliably."""
+    (and anything else that sets it late) can override it reliably.
+    Public: activity_log.py's own storage file lives in the same
+    directory, so it reuses this instead of re-reading the env var
+    itself."""
     return Path(os.environ.get("FRAIMIC_UPLOAD_DATA_DIR", "/data"))
 
 
 def _config_path() -> Path:
-    return _data_dir() / "frame.json"
+    return data_dir() / "frame.json"
 
 
 def _staged_photo_path(frame_id: str) -> Path:
     # frame_id is either a device_key or a host string -- neither is
     # guaranteed filesystem-safe, so this isn't just f"{frame_id}.bin".
     digest = hashlib.sha256(frame_id.encode()).hexdigest()
-    return _data_dir() / "staged_photos" / f"{digest}.bin"
+    return data_dir() / "staged_photos" / f"{digest}.bin"
 
 
 def save_staged_photo(frame_id: str, raw_bytes: bytes) -> None:
@@ -155,6 +164,7 @@ def add_frame(frame_id: str, host: str, panel_size: str | None, name: str) -> Fr
         "saturation": existing.get("saturation", DEFAULT_SATURATION) if existing else DEFAULT_SATURATION,
         "device_snapshot": existing["device_snapshot"] if existing else None,
         "synced_as_of_next_refresh": existing.get("synced_as_of_next_refresh") if existing else None,
+        "last_known_online": existing.get("last_known_online") if existing else None,
     }
     frames[frame_id] = record
     data.setdefault("active_frame_id", frame_id)
@@ -211,6 +221,19 @@ def mark_synced(frame_id: str, next_refresh: str | None) -> None:
     frames = data.get("frames") or {}
     if frame_id in frames:
         frames[frame_id]["synced_as_of_next_refresh"] = next_refresh
+        _write(data)
+
+
+def get_online_state(frame_id: str) -> bool | None:
+    frame = get_frame(frame_id)
+    return frame.get("last_known_online") if frame else None
+
+
+def set_online_state(frame_id: str, online: bool) -> None:
+    data = _raw_data()
+    frames = data.get("frames") or {}
+    if frame_id in frames:
+        frames[frame_id]["last_known_online"] = online
         _write(data)
 
 

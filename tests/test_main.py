@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from fraimic_upload.app import config_store
+from fraimic_upload.app import activity_log, config_store
 from fraimic_upload.app.main import _resend_guard_tick, app
 
 
@@ -482,6 +482,98 @@ def test_send_marks_synced_as_none_without_a_device_snapshot_yet(monkeypatch):
     assert frame["synced_as_of_next_refresh"] is None
 
 
+def test_activity_log_empty_without_a_configured_frame():
+    with TestClient(app) as client:
+        res = client.get("/api/activity_log")
+    assert res.json() == {"entries": []}
+
+
+def test_send_logs_a_sent_entry_on_success(monkeypatch):
+    async def fake_upload_image(session, host, bin_data):
+        return {}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+
+        entries = client.get("/api/activity_log").json()["entries"]
+    assert len(entries) == 1
+    assert entries[0]["kind"] == "sent"
+
+
+def test_send_logs_a_failed_entry_on_frame_error(monkeypatch):
+    from fraimic_upload.app import frame_api
+
+    async def fake_upload_image(session, host, bin_data):
+        raise frame_api.FrameError("the frame said no")
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+
+        entries = client.get("/api/activity_log").json()["entries"]
+    assert len(entries) == 1
+    assert entries[0]["kind"] == "send_failed"
+    assert entries[0]["message"] == "the frame said no"
+
+
+def test_activity_log_is_scoped_to_the_active_frame(monkeypatch):
+    with TestClient(app) as client:
+        first = _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="frame-a")
+        activity_log.add(first["frame_id"], "sent", "frame a's own entry")
+
+        second = _configure_fake_frame(client, monkeypatch, host="5.6.7.8", device_key="frame-b")
+        activity_log.add(second["frame_id"], "sent", "frame b's own entry")
+
+        # frame-b is active -- must not see frame-a's entry.
+        entries = client.get("/api/activity_log").json()["entries"]
+        assert [e["message"] for e in entries] == ["frame b's own entry"]
+
+        client.post("/api/activate_frame", data={"frame_id": first["frame_id"]})
+        entries = client.get("/api/activity_log").json()["entries"]
+        assert [e["message"] for e in entries] == ["frame a's own entry"]
+
+
+def test_refresh_frame_info_logs_only_the_offline_transition(monkeypatch):
+    async def fake_get_info_ok(session, host, request_timeout=10):
+        return {"wifi": {}, "display": {}}
+
+    async def fake_get_battery_ok(session, host, request_timeout=10):
+        return {}
+
+    with TestClient(app) as client:
+        configured = _configure_fake_frame(client, monkeypatch)
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info_ok)
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_battery", fake_get_battery_ok)
+        client.post("/api/refresh_frame_info")  # first ever check: online, but silent
+
+        async def fake_get_info_fails(session, host, request_timeout=10):
+            raise TimeoutError()
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info_fails)
+        client.post("/api/refresh_frame_info")  # flips to offline: logs once
+
+        entries = client.get("/api/activity_log").json()["entries"]
+
+    assert [e["kind"] for e in entries] == ["offline"]
+    assert config_store.get_online_state(configured["frame_id"]) is False
+
+
 class TestResendGuard:
     """_resend_guard_tick directly -- the loop around it (main._resend_guard_loop)
     just sleeps RESEND_GUARD_POLL_INTERVAL seconds between ticks, not worth
@@ -582,3 +674,58 @@ class TestResendGuard:
         assert uploaded[0][0] == "http://1.2.3.4"
         assert uploaded[0][1]  # non-empty bin data
         assert frame["synced_as_of_next_refresh"] == "new-value"
+
+    def test_logs_auto_resend_on_success(self, monkeypatch):
+        async def fake_upload_image(session, host, bin_data):
+            return {}
+
+        async def fake_get_info(session, host):
+            return {"display": {"next_refresh": "new-value"}}
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info)
+
+        with TestClient(app) as client:
+            configured = _configure_fake_frame(client, monkeypatch)
+            client.post(
+                "/api/preview",
+                files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+                data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+            )
+            config_store.mark_synced(configured["frame_id"], "old-value")
+
+            asyncio.run(_resend_guard_tick(app))
+
+            entries = activity_log.list_for_frame(configured["frame_id"], limit=10)
+
+        assert [e["kind"] for e in entries] == ["auto_resend"]
+
+    def test_logs_auto_resend_failed_when_the_upload_itself_fails(self, monkeypatch):
+        # upload_waiting_for_frame directly, not upload_image -- the latter
+        # would hit its own real wake-wait retry loop (up to 10 minutes of
+        # real asyncio.sleep calls) before giving up.
+        async def fake_upload_waiting_for_frame(session, host, bin_data):
+            raise TimeoutError()
+
+        async def fake_get_info(session, host):
+            return {"display": {"next_refresh": "new-value"}}
+
+        monkeypatch.setattr(
+            "fraimic_upload.app.main.frame_api.upload_waiting_for_frame", fake_upload_waiting_for_frame
+        )
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info)
+
+        with TestClient(app) as client:
+            configured = _configure_fake_frame(client, monkeypatch)
+            client.post(
+                "/api/preview",
+                files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+                data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+            )
+            config_store.mark_synced(configured["frame_id"], "old-value")
+
+            asyncio.run(_resend_guard_tick(app))
+
+            entries = activity_log.list_for_frame(configured["frame_id"], limit=10)
+
+        assert [e["kind"] for e in entries] == ["auto_resend_failed"]
