@@ -172,19 +172,31 @@
   }
   .file-picker input { display: none; }
 
-  /* The frame mockup: a dark bezel around the photo, shaped to the
-     configured panel's real aspect ratio -- so even before a photo is
-     chosen, this communicates the actual shape of the physical frame. */
+  /* The frame mockup: a thin wood-toned frame around a generous off-white
+     passepartout mat, with the actual screen inset well within it -- a
+     real Fraimic's own look (confirmed against both photos of the
+     physical device and the official frame/display dimensions from
+     fraimic.com), not just a bezel hugging the image. The mat's own
+     aspect ratio and the screen's inset margins differ by panel size
+     (the 31.5" frame's mat is proportionally narrower than the 13.3"'s),
+     so both are set dynamically from FRAME_PHYSICAL in the script below
+     rather than fixed here. The mat stays paper-off-white regardless of
+     the page's own light/dark theme -- it's a real, fixed-color object
+     being depicted, not UI chrome. */
   #frameMockup {
     margin-top: 1rem;
     background: var(--bezel);
-    border-radius: 14px;
-    padding: 10px;
+    border-radius: 8px;
+    padding: 12px;
+  }
+  #frameMat {
+    position: relative;
+    width: 100%;
+    background: #efe9e1;
+    border-radius: 2px;
   }
   #frameScreen {
-    width: 100%;
-    aspect-ratio: 3 / 4;
-    border-radius: 4px;
+    position: absolute;
     background: var(--screen);
     overflow: hidden;
     display: flex;
@@ -284,11 +296,13 @@
       </label>
 
       <div id="frameMockup">
-        <div id="frameScreen">
-          <img id="preview" alt="">
-          <div id="frameEmpty">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 15l-5-5L5 19"/></svg>
-            <div>Choose a photo to preview it here</div>
+        <div id="frameMat">
+          <div id="frameScreen">
+            <img id="preview" alt="">
+            <div id="frameEmpty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 15l-5-5L5 19"/></svg>
+              <div>Choose a photo to preview it here</div>
+            </div>
           </div>
         </div>
       </div>
@@ -328,6 +342,25 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let hasStagedPhoto = false;
+
+// Real overall-frame and screen dimensions per panel size, from
+// fraimic.com's own product copy ("14x18x1 frame / 13.3 display",
+// "24x36x2 frame / 31.5 display"), used to shape the mockup's mat like
+// the real object -- the 31.5" frame's mat is proportionally narrower
+// than the 13.3"'s, not just a bigger version of the same margins.
+const FRAME_PHYSICAL = {
+  "13.3": { frameAspect: 14 / 18, marginX: 0.215, marginY: 0.204 },
+  "31.5": { frameAspect: 24 / 36, marginX: 0.178, marginY: 0.119 },
+};
+
+function applyFramePhysical(panelSize) {
+  const phys = FRAME_PHYSICAL[panelSize] || FRAME_PHYSICAL["13.3"];
+  $("frameMat").style.aspectRatio = phys.frameAspect;
+  $("frameScreen").style.top = `${phys.marginY * 100}%`;
+  $("frameScreen").style.bottom = `${phys.marginY * 100}%`;
+  $("frameScreen").style.left = `${phys.marginX * 100}%`;
+  $("frameScreen").style.right = `${phys.marginX * 100}%`;
+}
 
 const BATTERY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 10v4" stroke-linecap="round"/></svg>';
 // Beyond this, "last synced" stops reading as routine (the frame just
@@ -466,9 +499,9 @@ async function refreshStatus() {
     renderDeviceSnapshot(data.device_snapshot);
     refreshFrameInfo(); // best-effort live refresh, doesn't block rendering
 
-    // The panel's real aspect ratio -- shapes the frame mockup correctly
-    // even before any photo has been staged.
-    $("frameScreen").style.aspectRatio = `${data.width} / ${data.height}`;
+    // The real frame/mat/screen proportions for this panel size -- shapes
+    // the mockup correctly even before any photo has been staged.
+    applyFramePhysical(data.panel_size);
 
     // Restore the last-used settings so the visible dropdowns always
     // match whatever the shown (or about-to-be-requested) preview was
