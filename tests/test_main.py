@@ -4,6 +4,7 @@ just confirming the routes and request/response shapes work end-to-end.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from fraimic_upload.app import config_store
-from fraimic_upload.app.main import app
+from fraimic_upload.app.main import _resend_guard_tick, app
 
 
 @pytest.fixture(autouse=True)
@@ -433,3 +434,151 @@ def test_uploading_a_new_photo_overwrites_the_staged_one(monkeypatch):
 
     assert second.status_code == 200
     assert second.json()["preview_png_base64"] != first.json()["preview_png_base64"]
+
+
+def test_send_marks_synced_using_the_last_known_next_refresh(monkeypatch):
+    async def fake_upload_image(session, host, bin_data):
+        return {}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        configured = _configure_fake_frame(client, monkeypatch)
+        config_store.save_device_snapshot(
+            configured["frame_id"],
+            {
+                "battery_percent": 80.0, "battery_voltage_mv": None, "charging": None,
+                "wifi_rssi": None, "wifi_ip": None,
+                "next_refresh": "2026-12-24T06:00:00+00:00", "fetched_at": "2026-12-23T12:00:00+00:00",
+            },
+        )
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+
+    frame = config_store.get_frame(configured["frame_id"])
+    assert frame["synced_as_of_next_refresh"] == "2026-12-24T06:00:00+00:00"
+
+
+def test_send_marks_synced_as_none_without_a_device_snapshot_yet(monkeypatch):
+    async def fake_upload_image(session, host, bin_data):
+        return {}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        configured = _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+
+    frame = config_store.get_frame(configured["frame_id"])
+    assert frame["synced_as_of_next_refresh"] is None
+
+
+class TestResendGuard:
+    """_resend_guard_tick directly -- the loop around it (main._resend_guard_loop)
+    just sleeps RESEND_GUARD_POLL_INTERVAL seconds between ticks, not worth
+    driving through a real sleep in a test."""
+
+    def test_skips_a_frame_with_nothing_staged(self, monkeypatch):
+        calls = []
+
+        async def fake_get_info(session, host):
+            calls.append(host)
+            return {"display": {"next_refresh": "x"}}
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info)
+
+        with TestClient(app) as client:
+            _configure_fake_frame(client, monkeypatch)
+            asyncio.run(_resend_guard_tick(app))
+
+        assert calls == []  # never even checked -- nothing to resend anyway
+
+    def test_skips_an_unreachable_frame(self, monkeypatch):
+        async def fake_get_info(session, host):
+            raise TimeoutError
+
+        uploaded = []
+
+        async def fake_upload_image(session, host, bin_data):
+            uploaded.append(host)
+            return {}
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info)
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+        with TestClient(app) as client:
+            _configure_fake_frame(client, monkeypatch)
+            client.post(
+                "/api/preview",
+                files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+                data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+            )
+            asyncio.run(_resend_guard_tick(app))
+
+        assert uploaded == []
+
+    def test_skips_when_next_refresh_has_not_changed(self, monkeypatch):
+        uploaded = []
+
+        async def fake_upload_image(session, host, bin_data):
+            uploaded.append(host)
+            return {}
+
+        async def fake_get_info(session, host):
+            return {"display": {"next_refresh": "same"}}
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info)
+
+        with TestClient(app) as client:
+            configured = _configure_fake_frame(client, monkeypatch)
+            client.post(
+                "/api/preview",
+                files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+                data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+            )
+            config_store.mark_synced(configured["frame_id"], "same")
+
+            asyncio.run(_resend_guard_tick(app))
+
+        assert uploaded == []
+
+    def test_resends_once_next_refresh_has_moved_on(self, monkeypatch):
+        uploaded = []
+
+        async def fake_upload_image(session, host, bin_data):
+            uploaded.append((host, bin_data))
+            return {}
+
+        async def fake_get_info(session, host):
+            return {"display": {"next_refresh": "new-value"}}
+
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+        monkeypatch.setattr("fraimic_upload.app.main.frame_api.get_info", fake_get_info)
+
+        with TestClient(app) as client:
+            configured = _configure_fake_frame(client, monkeypatch)
+            client.post(
+                "/api/preview",
+                files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+                data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+            )
+            config_store.mark_synced(configured["frame_id"], "old-value")
+
+            asyncio.run(_resend_guard_tick(app))
+
+            frame = config_store.get_frame(configured["frame_id"])
+
+        assert len(uploaded) == 1
+        assert uploaded[0][0] == "http://1.2.3.4"
+        assert uploaded[0][1]  # non-empty bin data
+        assert frame["synced_as_of_next_refresh"] == "new-value"

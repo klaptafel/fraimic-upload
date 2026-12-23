@@ -62,3 +62,9 @@ DEFAULT_CONTRAST = 1.0
 DEFAULT_SATURATION = 1.0
 ENHANCEMENT_MIN = 0.5
 ENHANCEMENT_MAX = 1.5
+
+# How often the resend guard checks each frame -- matches ha-fraimic's own
+# coordinator poll interval, which its resend_guard.py piggybacks on for
+# the same reason: no point polling faster than the frame is likely to
+# actually be reachable for.
+RESEND_GUARD_POLL_INTERVAL = 300

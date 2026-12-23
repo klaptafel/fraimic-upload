@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -32,6 +33,7 @@ from .const import (
     DEFAULT_DITHER,
     DEFAULT_FIT,
     DEFAULT_SATURATION,
+    RESEND_GUARD_POLL_INTERVAL,
 )
 from .frame_types import FrameType, device_key_from_info, frame_type_for_size
 from .image_converter import convert_image
@@ -59,9 +61,13 @@ async def _lifespan(app: FastAPI):
         for f in config_store.list_frames()
         if (photo := config_store.load_staged_photo(f["id"])) is not None
     }
+    app.state.resend_guard_task = asyncio.create_task(_resend_guard_loop(app))
     try:
         yield
     finally:
+        app.state.resend_guard_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await app.state.resend_guard_task
         await app.state.session.close()
 
 
@@ -96,6 +102,74 @@ async def _convert_staged(
             byte_layout=frame_type.byte_layout,
         ),
     )
+
+
+async def _resend_guard_tick(app: FastAPI) -> None:
+    """For every known frame: if reachable right now and its own
+    next_refresh has moved on since this app last confirmed the display
+    shows what was sent, re-sends the staged photo once to correct it.
+
+    The frame wakes and redraws on its own internal schedule
+    (display.next_refresh), completely independent of whatever this app
+    last pushed to it -- with no active cloud album of its own, it goes
+    black at that point even though the last real send is still perfectly
+    valid. Ported from ha-fraimic's own resend_guard.py, which found
+    (direct user feedback, 2026-08-07) that trying to predict and time
+    this exactly doesn't work: the frame sleeps too often to reliably
+    catch, and a fixed timer fires regardless of whether anything needs
+    correcting. Reactive instead: piggybacks on this same periodic check,
+    only acts when a poll happens to succeed and something actually
+    changed.
+
+    Unlike ha-fraimic, no separate copy of the last-sent bytes is kept --
+    this app already persists the raw staged photo and the exact settings
+    used, so reconverting reproduces the same bytes deterministically.
+    """
+    session: aiohttp.ClientSession = app.state.session
+    for frame in config_store.list_frames():
+        staged_photo = app.state.staged_photos.get(frame["id"])
+        if staged_photo is None:
+            continue  # nothing has ever been sent to this frame -- nothing to resend
+
+        try:
+            info = await frame_api.get_info(session, frame["host"])
+        except (aiohttp.ClientError, TimeoutError, frame_api.FrameError):
+            continue  # asleep/unreachable, as normal -- this tick just skips it
+
+        next_refresh = (info.get("display") or {}).get("next_refresh")
+        if not next_refresh or next_refresh == frame.get("synced_as_of_next_refresh"):
+            continue
+
+        _LOGGER.debug(
+            "Resend guard: %s's next_refresh changed (%s -> %s) -- resending",
+            frame["host"], frame.get("synced_as_of_next_refresh"), next_refresh,
+        )
+        frame_type = frame_type_for_size(frame["panel_size"])
+        try:
+            bin_data, _ = await _convert_staged(
+                staged_photo,
+                frame_type,
+                frame["fit"],
+                frame["dither"],
+                frame["orientation"],
+                frame.get("brightness", DEFAULT_BRIGHTNESS),
+                frame.get("contrast", DEFAULT_CONTRAST),
+                frame.get("saturation", DEFAULT_SATURATION),
+            )
+            await frame_api.upload_image(session, frame["host"], bin_data)
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Resend guard: resend to %s failed", frame["host"], exc_info=True)
+            continue
+        config_store.mark_synced(frame["id"], next_refresh)
+
+
+async def _resend_guard_loop(app: FastAPI) -> None:
+    while True:
+        await asyncio.sleep(RESEND_GUARD_POLL_INTERVAL)
+        try:
+            await _resend_guard_tick(app)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Resend guard tick failed")
 
 
 def _build_snapshot(info: dict[str, Any], battery: dict[str, Any]) -> config_store.DeviceSnapshot:
@@ -359,6 +433,14 @@ async def send(
     config_store.save_conversion_settings(
         active["id"], fit, dither, orientation, brightness, contrast, saturation
     )
+    # Records the frame's own next_refresh as of this confirmed-successful
+    # send (the last value this app happens to know, not a fresh fetch --
+    # same economy ha-fraimic's own resend guard uses), so the resend
+    # guard can tell a stale display apart from one it already knows is
+    # correct. Uses whatever's already in device_snapshot rather than
+    # calling frame_api.get_info again here, keeping a manual send fast.
+    snapshot = active["device_snapshot"]
+    config_store.mark_synced(active["id"], snapshot["next_refresh"] if snapshot else None)
     return JSONResponse(
         {
             "ok": True,

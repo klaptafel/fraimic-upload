@@ -61,6 +61,11 @@ class FrameRecord(TypedDict):
     contrast: float
     saturation: float
     device_snapshot: DeviceSnapshot | None
+    # The frame's own display.next_refresh value as of the last time this
+    # app successfully confirmed the display shows what was sent -- see
+    # main.py's resend-guard loop, which re-sends once this stops
+    # matching the frame's current next_refresh.
+    synced_as_of_next_refresh: str | None
 
 
 def _data_dir() -> Path:
@@ -149,6 +154,7 @@ def add_frame(frame_id: str, host: str, panel_size: str | None, name: str) -> Fr
         "contrast": existing.get("contrast", DEFAULT_CONTRAST) if existing else DEFAULT_CONTRAST,
         "saturation": existing.get("saturation", DEFAULT_SATURATION) if existing else DEFAULT_SATURATION,
         "device_snapshot": existing["device_snapshot"] if existing else None,
+        "synced_as_of_next_refresh": existing.get("synced_as_of_next_refresh") if existing else None,
     }
     frames[frame_id] = record
     data.setdefault("active_frame_id", frame_id)
@@ -192,6 +198,19 @@ def save_device_snapshot(frame_id: str, snapshot: DeviceSnapshot) -> None:
     frames = data.get("frames") or {}
     if frame_id in frames:
         frames[frame_id]["device_snapshot"] = snapshot
+        _write(data)
+
+
+def mark_synced(frame_id: str, next_refresh: str | None) -> None:
+    """Records that the frame's display was just confirmed to show
+    whatever was just sent, as of this next_refresh value -- called only
+    after a real, successful send (never a preview), so the resend guard
+    can tell a stale display (next_refresh has since moved on) apart from
+    one it already knows is correct."""
+    data = _raw_data()
+    frames = data.get("frames") or {}
+    if frame_id in frames:
+        frames[frame_id]["synced_as_of_next_refresh"] = next_refresh
         _write(data)
 
 
