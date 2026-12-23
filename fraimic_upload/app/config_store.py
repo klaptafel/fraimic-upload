@@ -17,6 +17,7 @@ to be the one and only place you ever configure anything.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -62,10 +63,39 @@ class FrameRecord(TypedDict):
     device_snapshot: DeviceSnapshot | None
 
 
-def _config_path() -> Path:
+def _data_dir() -> Path:
     """Read the env var on every call, not once at import time, so tests
     (and anything else that sets it late) can override it reliably."""
-    return Path(os.environ.get("FRAIMIC_UPLOAD_DATA_DIR", "/data")) / "frame.json"
+    return Path(os.environ.get("FRAIMIC_UPLOAD_DATA_DIR", "/data"))
+
+
+def _config_path() -> Path:
+    return _data_dir() / "frame.json"
+
+
+def _staged_photo_path(frame_id: str) -> Path:
+    # frame_id is either a device_key or a host string -- neither is
+    # guaranteed filesystem-safe, so this isn't just f"{frame_id}.bin".
+    digest = hashlib.sha256(frame_id.encode()).hexdigest()
+    return _data_dir() / "staged_photos" / f"{digest}.bin"
+
+
+def save_staged_photo(frame_id: str, raw_bytes: bytes) -> None:
+    """Persists the frame's staged source photo (as uploaded, before any
+    conversion) so it survives this app's own restarts -- without this,
+    every update/restart silently discarded whatever was staged, forcing
+    a re-upload each time, which especially hurt the back-and-forth of
+    dialing in the enhancement sliders against real hardware."""
+    path = _staged_photo_path(frame_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw_bytes)
+
+
+def load_staged_photo(frame_id: str) -> bytes | None:
+    try:
+        return _staged_photo_path(frame_id).read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 def _raw_data() -> dict:

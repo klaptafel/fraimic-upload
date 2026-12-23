@@ -329,6 +329,24 @@ def test_each_frame_keeps_its_own_staged_photo(monkeypatch):
         assert client.get("/api/status").json()["has_staged_photo"] is False
 
 
+def test_staged_photo_survives_a_restart(monkeypatch):
+    """The whole point of updating this add-on shouldn't silently discard
+    whatever photo was staged -- a fresh TestClient (its own lifespan run,
+    like a real container restart) must still see it."""
+    with TestClient(app) as client:
+        configured = _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+
+    with TestClient(app) as client:
+        status = client.get("/api/status").json()
+    assert status["active_frame_id"] == configured["frame_id"]
+    assert status["has_staged_photo"] is True
+
+
 def test_preview_stages_photo_and_returns_preview(monkeypatch):
     with TestClient(app) as client:
         _configure_fake_frame(client, monkeypatch)

@@ -47,13 +47,18 @@ _UNREACHABLE_MESSAGE = (
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     app.state.session = aiohttp.ClientSession()
-    # The photo currently staged for preview/send, per frame id, kept in
-    # memory only (not written to /data -- re-upload after a restart is
-    # an acceptable tradeoff for not persisting someone's photo
-    # indefinitely). No session/multi-user handling beyond that: this
-    # app assumes one person driving it at a time, matching its own
-    # "eenvoud is key" brief -- just possibly several frames.
-    app.state.staged_photos = {}
+    # The photo currently staged for preview/send, per frame id -- kept in
+    # memory for speed, but backed by config_store's own persisted copy
+    # (see save_staged_photo), so a restart (e.g. installing an update)
+    # doesn't silently discard it and force a re-upload. No session/
+    # multi-user handling beyond that: this app assumes one person
+    # driving it at a time, matching its own "eenvoud is key" brief --
+    # just possibly several frames.
+    app.state.staged_photos = {
+        f["id"]: photo
+        for f in config_store.list_frames()
+        if (photo := config_store.load_staged_photo(f["id"])) is not None
+    }
     try:
         yield
     finally:
@@ -282,7 +287,9 @@ async def preview(
         )
 
     if file is not None:
-        app.state.staged_photos[active["id"]] = await file.read()
+        raw_bytes = await file.read()
+        app.state.staged_photos[active["id"]] = raw_bytes
+        config_store.save_staged_photo(active["id"], raw_bytes)
     staged_photo = app.state.staged_photos.get(active["id"])
     if staged_photo is None:
         return JSONResponse({"ok": False, "message": "Choose a photo first."}, status_code=400)
