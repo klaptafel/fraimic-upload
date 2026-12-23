@@ -77,7 +77,7 @@ def test_configure_then_status_reflects_it(monkeypatch):
             "fit": "fill",
             "dither": "atkinson",
             "orientation": "portrait",
-            "brightness": 1.0,
+            "brightness": 1.5,
             "contrast": 1.0,
             "saturation": 1.0,
             "device_snapshot": None,
@@ -275,7 +275,7 @@ def test_status_remembers_last_used_enhancement_sliders(monkeypatch):
     with TestClient(app) as client:
         _configure_fake_frame(client, monkeypatch)
         status = client.get("/api/status").json()
-        assert (status["brightness"], status["contrast"], status["saturation"]) == (1.0, 1.0, 1.0)
+        assert (status["brightness"], status["contrast"], status["saturation"]) == (1.5, 1.0, 1.0)
 
         client.post(
             "/api/preview",
@@ -305,7 +305,7 @@ def test_status_defaults_enhancement_sliders_for_a_frame_added_before_they_exist
 
     with TestClient(app) as client:
         status = client.get("/api/status").json()
-    assert (status["brightness"], status["contrast"], status["saturation"]) == (1.0, 1.0, 1.0)
+    assert (status["brightness"], status["contrast"], status["saturation"]) == (1.5, 1.0, 1.0)
 
 
 def test_each_frame_keeps_its_own_staged_photo(monkeypatch):

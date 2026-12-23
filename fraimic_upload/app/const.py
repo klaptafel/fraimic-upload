@@ -51,7 +51,13 @@ DEFAULT_DEVICE_ORIENTATION = "portrait"
 # comparison against real hardware can be dialed in directly instead of
 # needing a code change + update each time. 1.0 means "as shot" for all
 # three (Pillow's ImageEnhance convention).
-DEFAULT_BRIGHTNESS = 1.0
+#
+# The default brightness is boosted above 1.0 because the e-ink panel
+# reproduces a given photo noticeably darker in person than the same
+# photo on a backlit screen or in a photo taken of the panel -- confirmed
+# against real hardware, including on a photo that was already bright and
+# evenly lit, so this isn't about compensating for dark source photos.
+DEFAULT_BRIGHTNESS = 1.5
 DEFAULT_CONTRAST = 1.0
 DEFAULT_SATURATION = 1.0
 ENHANCEMENT_MIN = 0.5
