@@ -37,6 +37,15 @@ async def probe_frame(session: ClientSession, host: str) -> dict[str, Any] | Non
     """GET /api/info at `host` with a short timeout -- returns the parsed
     payload if it responds like a Fraimic frame, None on any failure.
 
+    A connection-level failure (refused, timed out) isn't the only way
+    to rule a host out: get_info() falls back to `{}` for any response
+    that doesn't parse as JSON, so any other device on the LAN that just
+    happens to answer GET /api/info with some unrelated 200 (a router's
+    catch-all page, an unrelated web server) would otherwise look like a
+    match too. A genuine Fraimic frame always has a "device" object in
+    its /api/info response, even when device_key itself is unset -- so
+    require that shape specifically, rather than accepting any 2xx.
+
     Also opportunistically scrapes /info for the panel size, so callers
     can show the detected model at discovery time -- get_info_page is
     best-effort and never raises, so this never turns a real match into
@@ -45,6 +54,8 @@ async def probe_frame(session: ClientSession, host: str) -> dict[str, Any] | Non
     try:
         info = await frame_api.get_info(session, host, request_timeout=DISCOVERY_PROBE_TIMEOUT)
     except (ClientError, TimeoutError):
+        return None
+    if not isinstance(info.get("device"), dict):
         return None
     info["info_page"] = await frame_api.get_info_page(
         session, host, request_timeout=DISCOVERY_PROBE_TIMEOUT
