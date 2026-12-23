@@ -114,9 +114,14 @@ def _build_channel_code_luts() -> tuple[np.ndarray[Any, np.dtype[np.uint8]], np.
 
 _INDEX_FOR_CHANNEL_CODE, _VALID_CHANNEL_CODE = _build_channel_code_luts()
 
-_BRIGHTNESS = 1.1
-_CONTRAST = 1.2
-_SATURATION = 1.2
+# Trial values, pending confirmation against real hardware photos: the
+# previous contrast boost (1.2) was crushing smooth gradients (a pale sky,
+# skin tones) to white well before dithering got a chance to represent
+# them, confirmed by comparing simulated previews at different settings
+# side by side. Dropped to neutral here as the next real-device test.
+_BRIGHTNESS = 1.0
+_CONTRAST = 1.0
+_SATURATION = 1.0
 
 
 def _fit_image(img: Image.Image, fit: str, device_orientation: str, width: int, height: int) -> Image.Image:
