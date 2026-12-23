@@ -42,7 +42,8 @@ _LOGGER = logging.getLogger(__name__)
 _STATIC_DIR = Path(__file__).parent / "static"
 
 _UNREACHABLE_MESSAGE = (
-    "Could not reach the frame. If it's asleep, tap it to wake it up, then try again."
+    "The frame never woke up after several minutes of trying. "
+    "Tap it to wake it up, then try again."
 )
 
 
@@ -156,7 +157,7 @@ async def _resend_guard_tick(app: FastAPI) -> None:
                 frame.get("contrast", DEFAULT_CONTRAST),
                 frame.get("saturation", DEFAULT_SATURATION),
             )
-            await frame_api.upload_image(session, frame["host"], bin_data)
+            await frame_api.upload_waiting_for_frame(session, frame["host"], bin_data)
         except Exception:  # noqa: BLE001
             _LOGGER.debug("Resend guard: resend to %s failed", frame["host"], exc_info=True)
             continue
@@ -399,7 +400,14 @@ async def send(
     """Re-converts the active frame's already-staged photo with the
     current fit/dither/orientation/enhancement sliders and sends it to
     the frame -- no file upload needed here, /api/preview already staged
-    it."""
+    it.
+
+    If the frame happens to be asleep right now, this call itself waits
+    it out (retrying every 30s for up to 10 minutes, via
+    frame_api.upload_waiting_for_frame) rather than failing immediately
+    and requiring the page to be re-triggered by hand once it wakes --
+    the frontend's own "Converting and sending..." status stays up for
+    however long that takes."""
     active = config_store.get_active_frame()
     if active is None:
         return JSONResponse(
@@ -424,7 +432,7 @@ async def send(
 
     session: aiohttp.ClientSession = app.state.session
     try:
-        await frame_api.upload_image(session, active["host"], bin_data)
+        await frame_api.upload_waiting_for_frame(session, active["host"], bin_data)
     except frame_api.FrameError as err:
         return JSONResponse({"ok": False, "message": str(err)}, status_code=502)
     except (aiohttp.ClientError, TimeoutError):

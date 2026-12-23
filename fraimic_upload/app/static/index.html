@@ -632,7 +632,10 @@ $("resetSlidersBtn").addEventListener("click", () => {
 
 $("sendBtn").addEventListener("click", async () => {
   $("sendBtn").disabled = true;
-  setStatus("status", "Converting and sending...", "");
+  // If the frame is asleep, the server itself waits it out (retrying for
+  // up to 10 minutes) instead of failing right away -- so this status
+  // line may need to stay up a lot longer than a normal send.
+  setStatus("status", "Converting and sending... (if the frame is asleep, this waits for it to wake up)", "");
 
   const opts = currentOptions();
   const body = new FormData();

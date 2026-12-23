@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import aiohttp
 import pytest
-from aioresponses import aioresponses
+from aioresponses import CallbackResult, aioresponses
 
 from fraimic_upload.app import frame_api
 
@@ -77,3 +77,51 @@ async def test_upload_image_succeeds_on_200():
 # so exercising it would make this suite slow for no extra coverage --
 # the retry logic is unchanged from ha-fraimic's own api.py, already
 # proven there.
+
+
+@pytest.mark.asyncio
+async def test_upload_waiting_for_frame_keeps_retrying_past_uploads_own_budget(monkeypatch):
+    """upload_image's own 3-attempt budget must not be the end of the
+    story -- the frame being asleep can easily outlast that, so the outer
+    loop here has to keep going until it wakes up on its own."""
+
+    async def instant_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("asyncio.sleep", instant_sleep)
+
+    attempts = {"count": 0}
+
+    def flaky_then_ok(url, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] < 5:
+            raise aiohttp.ClientConnectionError("asleep")
+        return CallbackResult(payload={})
+
+    with aioresponses() as mocked:
+        mocked.post("http://1.2.3.4/api/image", callback=flaky_then_ok, repeat=True)
+        async with aiohttp.ClientSession() as session:
+            result = await frame_api.upload_waiting_for_frame(session, "http://1.2.3.4", b"fake-bin-data")
+
+    assert attempts["count"] == 5
+    assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_upload_waiting_for_frame_gives_up_once_the_deadline_passes(monkeypatch):
+    async def instant_sleep(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("asyncio.sleep", instant_sleep)
+    # A deadline already in the past means the very first failure (after
+    # upload_image's own 3-attempt budget) is enough to give up -- no
+    # need to actually wait out WAKE_WAIT_TIMEOUT_SECONDS of real time.
+    monkeypatch.setattr(frame_api, "WAKE_WAIT_TIMEOUT_SECONDS", -1)
+
+    with aioresponses() as mocked:
+        mocked.post(
+            "http://1.2.3.4/api/image", exception=aiohttp.ClientConnectionError("asleep"), repeat=True
+        )
+        async with aiohttp.ClientSession() as session:
+            with pytest.raises(aiohttp.ClientConnectionError):
+                await frame_api.upload_waiting_for_frame(session, "http://1.2.3.4", b"fake-bin-data")

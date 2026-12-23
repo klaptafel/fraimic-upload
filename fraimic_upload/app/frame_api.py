@@ -19,7 +19,15 @@ from typing import Any
 
 from aiohttp import ClientError, ClientSession
 
-from .const import DEFAULT_TIMEOUT, EP_BATTERY, EP_IMAGE, EP_INFO, EP_INFO_PAGE
+from .const import (
+    DEFAULT_TIMEOUT,
+    EP_BATTERY,
+    EP_IMAGE,
+    EP_INFO,
+    EP_INFO_PAGE,
+    WAKE_WAIT_INTERVAL_SECONDS,
+    WAKE_WAIT_TIMEOUT_SECONDS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -178,3 +186,22 @@ async def upload_image(session: ClientSession, host: str, bin_data: bytes) -> di
             )
     assert last_error is not None
     raise last_error
+
+
+async def upload_waiting_for_frame(session: ClientSession, host: str, bin_data: bytes) -> dict[str, Any]:
+    """Upload, retrying at WAKE_WAIT_INTERVAL_SECONDS until the frame
+    wakes up on its own (a tap or its own refresh schedule -- never an
+    incoming request) or WAKE_WAIT_TIMEOUT_SECONDS elapses, whichever
+    comes first -- so a send started while the frame happens to be asleep
+    waits it out instead of failing immediately and needing a manual
+    retry once it's awake. Ported from ha-fraimic's own
+    media_player._upload_waiting_for_frame."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + WAKE_WAIT_TIMEOUT_SECONDS
+    while True:
+        try:
+            return await upload_image(session, host, bin_data)
+        except (ClientError, TimeoutError):
+            if loop.time() >= deadline:
+                raise
+            await asyncio.sleep(WAKE_WAIT_INTERVAL_SECONDS)

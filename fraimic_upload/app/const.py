@@ -68,3 +68,13 @@ ENHANCEMENT_MAX = 1.5
 # the same reason: no point polling faster than the frame is likely to
 # actually be reachable for.
 RESEND_GUARD_POLL_INTERVAL = 300
+
+# The frame only wakes on its own schedule or a physical tap -- never on
+# an incoming request -- so a send that fails because it's asleep right
+# now can't be fixed by retrying quickly (see frame_api.upload_image's own
+# short retry, for a genuine transient hiccup while already awake).
+# Instead, keep retrying at this interval until it happens to wake on its
+# own, up to this total budget, before giving up -- values ported
+# unchanged from ha-fraimic's own media_player.py, already proven there.
+WAKE_WAIT_TIMEOUT_SECONDS = 600
+WAKE_WAIT_INTERVAL_SECONDS = 30
