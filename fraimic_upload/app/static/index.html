@@ -258,6 +258,34 @@
     background: var(--bezel);
     padding: 6%;
   }
+  /* "Landscape" doesn't change the physical frame's own shape -- it's the
+     same portrait-native object, just mounted on its side. frameMockup
+     keeps its normal portrait layout and proportions untouched; the wrap
+     instead reserves the rotated (landscape) footprint and rotates
+     frameMockup bodily to fill it, via the "rotate to fit a transposed
+     container" trick (container query units need container-type: size).
+     This single rotation also un-rotates the preview image for free: the
+     backend pre-rotates dithered content the opposite way to fit the
+     panel's own native (always-portrait) buffer -- see _fit_image's
+     `rotate_needed` in image_converter.py -- so turning the whole mockup
+     back the other way turns both the frame and the photo content
+     together, the same way physically turning the real frame would. That
+     backend rotation direction is itself flagged there as an unconfirmed
+     guess (clockwise); if that line ever flips, this deg value must flip
+     with it. */
+  #frameMockupWrap.is-landscape {
+    container-type: size;
+    position: relative;
+    aspect-ratio: calc(1 / var(--frame-aspect));
+  }
+  #frameMockupWrap.is-landscape #frameMockup {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100cqh;
+    margin: 0;
+    transform: translate(-50%, -50%) rotate(-90deg);
+  }
   #frameMat {
     position: relative;
     width: 100%;
@@ -385,16 +413,18 @@
     </div>
 
     <div class="card">
-      <div id="frameMockup">
-        <div id="frameMat">
-          <div id="frameScreen">
-            <img id="preview" alt="">
-            <div id="frameEmpty">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 15l-5-5L5 19"/></svg>
-              <div>Choose a photo to preview it here</div>
+      <div id="frameMockupWrap">
+        <div id="frameMockup">
+          <div id="frameMat">
+            <div id="frameScreen">
+              <img id="preview" alt="">
+              <div id="frameEmpty">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 15l-5-5L5 19"/></svg>
+                <div>Choose a photo to preview it here</div>
+              </div>
             </div>
+            <div id="frameLed"></div>
           </div>
-          <div id="frameLed"></div>
         </div>
       </div>
       <div id="previewStatus"></div>
@@ -459,6 +489,10 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let hasStagedPhoto = false;
+// Tracked so the "orientation" dropdown's own change handler can re-apply
+// the frame mockup's rotation without needing another /api/status round
+// trip just to learn the panel size again.
+let currentPanelSize = null;
 
 // Real overall-frame and screen dimensions per panel size. marginX/marginY
 // come from fraimic.com's own product copy ("14x18x1 frame / 13.3 display",
@@ -468,12 +502,26 @@ let hasStagedPhoto = false;
 // measured in pixels directly off a straight-on photo of a real 13.3"
 // unit; no equivalent photo exists yet for the 31.5", so it reuses the
 // same fraction there as the least-bad guess.
+//
+// "10.1" (the 8x10 Mini) is a different design, confirmed against
+// reference photos: a single plain white bezel directly around the
+// screen, no separate passepartout mat inside it -- so marginX/marginY
+// are 0 here (frameScreen fills frameMat entirely) and frameWidth alone
+// is the whole visible border. That border's own photos are shot at a
+// slight angle with background and bezel nearly the same shade of white,
+// so pixel measurement wasn't reliable; frameWidth here instead comes
+// from the product's own quoted dimensions (8x10" frame; 10.1" diagonal
+// at the same ~4:5 aspect as the other two sizes implies a ~6.3x7.9"
+// screen), giving a ~10.6% bezel on each side. This entry is also inert
+// for now -- frame_types.py has no "10.1" FrameType yet, so no real
+// device can actually select it.
 const FRAME_PHYSICAL = {
   "13.3": { frameAspect: 14 / 18, marginX: 0.215, marginY: 0.204, frameWidth: 0.06 },
   "31.5": { frameAspect: 24 / 36, marginX: 0.178, marginY: 0.119, frameWidth: 0.06 },
+  "10.1": { frameAspect: 8 / 10, marginX: 0, marginY: 0, frameWidth: 0.106 },
 };
 
-function applyFramePhysical(panelSize) {
+function applyFramePhysical(panelSize, orientation) {
   const phys = FRAME_PHYSICAL[panelSize] || FRAME_PHYSICAL["13.3"];
   $("frameMockup").style.padding = `${phys.frameWidth * 100}%`;
   $("frameMat").style.aspectRatio = phys.frameAspect;
@@ -485,6 +533,9 @@ function applyFramePhysical(panelSize) {
   // frameScreen), not pinned to frameScreen's own bottom edge.
   $("frameLed").style.bottom = `${(phys.marginY / 2) * 100}%`;
   $("frameLed").style.transform = "translate(-50%, 50%)";
+
+  $("frameMockupWrap").style.setProperty("--frame-aspect", phys.frameAspect);
+  $("frameMockupWrap").classList.toggle("is-landscape", orientation === "landscape");
 }
 
 // "hidden": the frame's normal, nothing-to-report look (also what's shown
@@ -709,7 +760,8 @@ async function refreshStatus() {
 
     // The real frame/mat/screen proportions for this panel size -- shapes
     // the mockup correctly even before any photo has been staged.
-    applyFramePhysical(data.panel_size);
+    currentPanelSize = data.panel_size;
+    applyFramePhysical(currentPanelSize, data.orientation);
 
     // Restore the last-used settings so the visible dropdowns always
     // match whatever the shown (or about-to-be-requested) preview was
@@ -756,6 +808,12 @@ for (const id of ["fit", "dither", "orientation"]) {
     if (hasStagedPhoto) requestPreview(null);
   });
 }
+
+// Rotates the mockup itself, independent of whether a photo is staged --
+// the empty placeholder frame should turn too, not just a loaded preview.
+$("orientation").addEventListener("change", () => {
+  applyFramePhysical(currentPanelSize, $("orientation").value);
+});
 
 for (const id of ["brightness", "contrast", "saturation"]) {
   $(id).addEventListener("input", updateSliderReadouts);
