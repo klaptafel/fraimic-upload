@@ -1,0 +1,21 @@
+name: Fraimic Upload
+version: "0.1.0"
+slug: fraimic_upload
+description: Upload a photo straight from your phone to a Fraimic e-ink frame
+url: https://github.com/klaptafel/fraimic-upload
+arch:
+  - amd64
+  - aarch64
+  - armv7
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:image-frame
+# host_network, not a ports/ports_description mapping: the subnet scan
+# needs the add-on's own "local IP" to actually be the home LAN's, not an
+# isolated Docker-bridge address -- bridge networking would make
+# discovery.scan_subnet probe the wrong /24 entirely. This also means the
+# app is reachable directly at http://<home-assistant-host>:8099, with no
+# Home Assistant login needed -- deliberate, for a quick bookmark on a
+# phone (see README).
+host_network: true

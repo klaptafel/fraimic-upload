@@ -1,0 +1,47 @@
+"""Constants for talking to a Fraimic frame directly, no Home Assistant.
+
+Ported from ha-fraimic's own custom_components/fraimic/const.py: only the
+plain values actually needed here, not the voluptuous service schemas
+(those are Home Assistant service definitions, not relevant to this app).
+"""
+from __future__ import annotations
+
+DEFAULT_TIMEOUT = 10
+# Short timeout used while probing candidate addresses during discovery --
+# a dead host needs to fail fast, not hang for the normal 10s (see
+# discovery.scan_subnet, used to check up to 254 addresses concurrently).
+DISCOVERY_PROBE_TIMEOUT = 1
+
+# API endpoints (relative to http://<host>)
+EP_INFO = "/api/info"
+EP_IMAGE = "/api/image"
+# An HTML admin page (not JSON) -- see frame_api.get_info_page for why we
+# scrape it (panel size isn't exposed anywhere in the JSON API).
+EP_INFO_PAGE = "/info"
+
+# "none": nearest-color only, hard edges, banding on gradients.
+# "floyd_steinberg": common error-diffusion dither, fast.
+# "atkinson": the algorithm fraimic_bin_converter itself uses -- closest
+# match to the original tool's output, and this app's default (same as
+# ha-fraimic's own default for the media-browser flow).
+DITHER_MODES = (
+    "none",
+    "floyd_steinberg",
+    "atkinson",
+    "ordered",
+    "burkes",
+    "stucki",
+    "sierra",
+    "sierra_lite",
+    "jarvis_judice_ninke",
+)
+
+# "fit" (CSS object-fit: contain): show the whole image, pad with black.
+# "fill" (CSS object-fit: cover): fill the frame, cropping overflow.
+FIT_MODES = ("fit", "fill")
+
+DEFAULT_FIT = "fill"
+DEFAULT_DITHER = "atkinson"
+
+DEVICE_ORIENTATIONS = ("portrait", "landscape")
+DEFAULT_DEVICE_ORIENTATION = "portrait"

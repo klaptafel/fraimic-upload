@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fraimic Upload</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    max-width: 480px;
+    margin: 2rem auto;
+    padding: 0 1rem;
+  }
+  h1 { font-size: 1.3rem; }
+  #preview {
+    width: 100%;
+    max-height: 60vh;
+    object-fit: contain;
+    border-radius: 8px;
+    background: #2228;
+    display: none;
+    margin: 1rem 0;
+  }
+  button {
+    font-size: 1.1rem;
+    padding: 0.7rem 1.2rem;
+    border-radius: 8px;
+    border: none;
+    background: #3b82f6;
+    color: white;
+    cursor: pointer;
+    width: 100%;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #status { margin-top: 0.8rem; min-height: 1.4em; }
+  #status.error { color: #dc2626; }
+  #status.ok { color: #16a34a; }
+  details { margin-top: 1.2rem; }
+  summary { cursor: pointer; }
+  details label { display: block; margin-top: 0.6rem; font-size: 0.9rem; }
+  select { width: 100%; padding: 0.3rem; }
+  #setup { display: none; }
+  #setup input { width: 100%; padding: 0.5rem; margin: 0.5rem 0; box-sizing: border-box; }
+  #candidates button { margin-top: 0.4rem; background: #10b981; }
+</style>
+</head>
+<body>
+  <h1>Fraimic Upload</h1>
+
+  <div id="setup">
+    <p>No frame configured yet.</p>
+    <button id="scanBtn">Scan network</button>
+    <div id="candidates"></div>
+    <input id="manualHost" placeholder="Or type the frame's IP/hostname">
+    <button id="manualBtn">Use this address</button>
+  </div>
+
+  <div id="main" style="display:none">
+    <input type="file" id="fileInput" accept="image/*">
+    <img id="preview">
+    <button id="uploadBtn" disabled>Upload</button>
+    <div id="status"></div>
+
+    <details>
+      <summary>Advanced</summary>
+      <label>Fit
+        <select id="fit">
+          <option value="fill">Fill (crop to frame)</option>
+          <option value="fit">Fit (show whole photo)</option>
+        </select>
+      </label>
+      <label>Dithering
+        <select id="dither">
+          <option value="atkinson">Atkinson</option>
+          <option value="floyd_steinberg">Floyd-Steinberg</option>
+          <option value="ordered">Ordered</option>
+          <option value="burkes">Burkes</option>
+          <option value="stucki">Stucki</option>
+          <option value="sierra">Sierra</option>
+          <option value="sierra_lite">Sierra Lite</option>
+          <option value="jarvis_judice_ninke">Jarvis-Judice-Ninke</option>
+          <option value="none">None</option>
+        </select>
+      </label>
+      <label>Orientation
+        <select id="orientation">
+          <option value="portrait">Portrait</option>
+          <option value="landscape">Landscape</option>
+        </select>
+      </label>
+      <p><button id="rescanBtn" type="button">Use a different frame</button></p>
+    </details>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let chosenFile = null;
+
+function setStatus(message, kind) {
+  const el = $("status");
+  el.textContent = message || "";
+  el.className = kind || "";
+}
+
+async function refreshStatus() {
+  const res = await fetch("/api/status");
+  const data = await res.json();
+  $("setup").style.display = data.configured ? "none" : "block";
+  $("main").style.display = data.configured ? "block" : "none";
+}
+
+$("fileInput").addEventListener("change", () => {
+  const file = $("fileInput").files[0];
+  chosenFile = file || null;
+  const preview = $("preview");
+  if (chosenFile) {
+    preview.src = URL.createObjectURL(chosenFile);
+    preview.style.display = "block";
+  } else {
+    preview.style.display = "none";
+  }
+  $("uploadBtn").disabled = !chosenFile;
+});
+
+$("uploadBtn").addEventListener("click", async () => {
+  if (!chosenFile) return;
+  $("uploadBtn").disabled = true;
+  setStatus("Converting and sending...", "");
+
+  const body = new FormData();
+  body.append("file", chosenFile);
+  body.append("fit", $("fit").value);
+  body.append("dither", $("dither").value);
+  body.append("orientation", $("orientation").value);
+
+  try {
+    const res = await fetch("/api/upload", { method: "POST", body });
+    const data = await res.json();
+    if (data.ok) {
+      setStatus("Sent to the frame.", "ok");
+      if (data.preview_png_base64) {
+        $("preview").src = "data:image/png;base64," + data.preview_png_base64;
+      }
+    } else {
+      setStatus(data.message || "Something went wrong.", "error");
+    }
+  } catch (err) {
+    setStatus("Could not reach this app's own server.", "error");
+  } finally {
+    $("uploadBtn").disabled = !chosenFile;
+  }
+});
+
+$("scanBtn").addEventListener("click", async () => {
+  $("scanBtn").disabled = true;
+  $("candidates").textContent = "Scanning...";
+  try {
+    const res = await fetch("/api/discover", { method: "POST" });
+    const data = await res.json();
+    $("candidates").innerHTML = "";
+    if (!data.candidates.length) {
+      $("candidates").textContent = "Nothing found. Try typing the address instead.";
+    }
+    for (const c of data.candidates) {
+      const btn = document.createElement("button");
+      btn.textContent = c.host + (c.panel_size ? ` (${c.panel_size}")` : "");
+      btn.addEventListener("click", () => chooseHost(c.host));
+      $("candidates").appendChild(btn);
+    }
+  } finally {
+    $("scanBtn").disabled = false;
+  }
+});
+
+$("manualBtn").addEventListener("click", () => {
+  const host = $("manualHost").value.trim();
+  if (host) chooseHost(host);
+});
+
+async function chooseHost(host) {
+  const body = new FormData();
+  body.append("host", host);
+  const res = await fetch("/api/configure", { method: "POST", body });
+  const data = await res.json();
+  if (data.ok) {
+    await refreshStatus();
+  } else {
+    $("candidates").textContent = data.message || "Could not reach that address.";
+  }
+}
+
+$("rescanBtn").addEventListener("click", async () => {
+  $("main").style.display = "none";
+  $("setup").style.display = "block";
+});
+
+refreshStatus();
+</script>
+</body>
+</html>

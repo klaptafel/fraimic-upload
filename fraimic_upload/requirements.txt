@@ -1,0 +1,7 @@
+fastapi>=0.115.0,<1
+uvicorn>=0.30.0,<1
+python-multipart>=0.0.9
+aiohttp>=3.9.0
+epaper-dithering>=7.1.0,<8
+numpy>=1.24.0
+Pillow>=10.0.0
