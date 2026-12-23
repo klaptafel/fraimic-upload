@@ -4,8 +4,11 @@ just confirming the routes and request/response shapes work end-to-end.
 """
 from __future__ import annotations
 
+import io
+
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from fraimic_upload.app import config_store
 from fraimic_upload.app.main import app
@@ -14,6 +17,21 @@ from fraimic_upload.app.main import app
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("FRAIMIC_UPLOAD_DATA_DIR", str(tmp_path))
+
+
+def _fake_photo_bytes() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (10, 20, 30)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _configure_fake_frame(client, monkeypatch):
+    async def fake_probe_frame(session, host):
+        return {"info_page": {"panel_size": "13.3"}}
+
+    monkeypatch.setattr("fraimic_upload.app.main.discovery.probe_frame", fake_probe_frame)
+    res = client.post("/api/configure", data={"host": "1.2.3.4"})
+    assert res.status_code == 200
 
 
 def test_status_when_unconfigured():
@@ -60,11 +78,109 @@ def test_configure_rejects_unreachable_host(monkeypatch):
     assert config_store.load_config() is None
 
 
-def test_upload_without_configured_frame_returns_400():
+def test_preview_without_configured_frame_returns_400():
     with TestClient(app) as client:
         res = client.post(
-            "/api/upload",
-            files={"file": ("photo.jpg", b"not-a-real-image", "image/jpeg")},
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
         )
     assert res.status_code == 400
     assert "scan" in res.json()["message"].lower()
+
+
+def test_preview_without_a_photo_yet_returns_400(monkeypatch):
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        res = client.post("/api/preview", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+    assert res.status_code == 400
+    assert "choose a photo" in res.json()["message"].lower()
+
+
+def test_preview_stages_photo_and_returns_preview(monkeypatch):
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        res = client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ok"] is True
+    assert data["preview_png_base64"]
+
+
+def test_preview_without_file_reuses_already_staged_photo(monkeypatch):
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        first = client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        assert first.status_code == 200
+
+        # No file this time -- just a different dither option -- must
+        # still succeed by reusing the one staged photo from above.
+        second = client.post(
+            "/api/preview", data={"fit": "fill", "dither": "none", "orientation": "portrait"}
+        )
+    assert second.status_code == 200
+    assert second.json()["ok"] is True
+    # Different dither option on the same source photo should (almost
+    # certainly) produce a different preview.
+    assert second.json()["preview_png_base64"] != first.json()["preview_png_base64"]
+
+
+def test_send_without_a_photo_yet_returns_400(monkeypatch):
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        res = client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+    assert res.status_code == 400
+    assert "choose a photo" in res.json()["message"].lower()
+
+
+def test_send_uses_staged_photo_and_uploads_to_frame(monkeypatch):
+    uploaded = {}
+
+    async def fake_upload_image(session, host, bin_data):
+        uploaded["host"] = host
+        uploaded["bin_data"] = bin_data
+        return {}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        res = client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+
+    assert res.status_code == 200
+    assert res.json()["ok"] is True
+    assert uploaded["host"] == "http://1.2.3.4"
+    assert uploaded["bin_data"]
+
+
+def test_uploading_a_new_photo_overwrites_the_staged_one(monkeypatch):
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        first = client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+
+        buf = io.BytesIO()
+        Image.new("RGB", (40, 30), (200, 100, 50)).save(buf, format="JPEG")
+        second = client.post(
+            "/api/preview",
+            files={"file": ("photo2.jpg", buf.getvalue(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+
+    assert second.status_code == 200
+    assert second.json()["preview_png_base64"] != first.json()["preview_png_base64"]
