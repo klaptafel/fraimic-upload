@@ -104,10 +104,18 @@ function setStatus(message, kind) {
 }
 
 async function refreshStatus() {
-  const res = await fetch("/api/status");
-  const data = await res.json();
-  $("setup").style.display = data.configured ? "none" : "block";
-  $("main").style.display = data.configured ? "block" : "none";
+  try {
+    const res = await fetch("api/status");
+    const data = await res.json();
+    $("setup").style.display = data.configured ? "none" : "block";
+    $("main").style.display = data.configured ? "block" : "none";
+  } catch (err) {
+    // Fail open to the setup screen rather than leaving the page blank
+    // with nothing visible to act on.
+    $("setup").style.display = "block";
+    $("main").style.display = "none";
+    $("candidates").textContent = "Could not reach this app's own server: " + err;
+  }
 }
 
 $("fileInput").addEventListener("change", () => {
@@ -135,7 +143,7 @@ $("uploadBtn").addEventListener("click", async () => {
   body.append("orientation", $("orientation").value);
 
   try {
-    const res = await fetch("/api/upload", { method: "POST", body });
+    const res = await fetch("api/upload", { method: "POST", body });
     const data = await res.json();
     if (data.ok) {
       setStatus("Sent to the frame.", "ok");
@@ -156,7 +164,7 @@ $("scanBtn").addEventListener("click", async () => {
   $("scanBtn").disabled = true;
   $("candidates").textContent = "Scanning...";
   try {
-    const res = await fetch("/api/discover", { method: "POST" });
+    const res = await fetch("api/discover", { method: "POST" });
     const data = await res.json();
     $("candidates").innerHTML = "";
     if (!data.candidates.length) {
@@ -181,7 +189,7 @@ $("manualBtn").addEventListener("click", () => {
 async function chooseHost(host) {
   const body = new FormData();
   body.append("host", host);
-  const res = await fetch("/api/configure", { method: "POST", body });
+  const res = await fetch("api/configure", { method: "POST", body });
   const data = await res.json();
   if (data.ok) {
     await refreshStatus();
