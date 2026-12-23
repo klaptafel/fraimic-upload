@@ -63,7 +63,12 @@ def test_configure_then_status_reflects_it(monkeypatch):
         assert res.json() == {"ok": True, "host": "http://1.2.3.4", "panel_size": "13.3"}
 
         res = client.get("/api/status")
-        assert res.json() == {"configured": True, "host": "http://1.2.3.4", "panel_size": "13.3"}
+        assert res.json() == {
+            "configured": True,
+            "host": "http://1.2.3.4",
+            "panel_size": "13.3",
+            "has_staged_photo": False,
+        }
 
 
 def test_configure_rejects_unreachable_host(monkeypatch):
@@ -94,6 +99,23 @@ def test_preview_without_a_photo_yet_returns_400(monkeypatch):
         res = client.post("/api/preview", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
     assert res.status_code == 400
     assert "choose a photo" in res.json()["message"].lower()
+
+
+def test_status_reflects_staged_photo_for_any_client(monkeypatch):
+    """The staged photo is server-side state, not per-browser -- a status
+    check from a "different browser" (just another request here, nothing
+    client-specific sent) must see it too."""
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        assert client.get("/api/status").json()["has_staged_photo"] is False
+
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+
+        assert client.get("/api/status").json()["has_staged_photo"] is True
 
 
 def test_preview_stages_photo_and_returns_preview(monkeypatch):

@@ -155,6 +155,12 @@ async function refreshStatus() {
     const data = await res.json();
     $("setup").style.display = data.configured ? "none" : "block";
     $("main").style.display = data.configured ? "block" : "none";
+    if (data.configured && data.has_staged_photo) {
+      // A photo is already staged server-side (from this or any other
+      // browser/device) -- show its preview right away instead of
+      // leaving the page looking empty until a new one is chosen.
+      requestPreview(null);
+    }
   } catch (err) {
     // Fail open to the setup screen rather than leaving the page blank
     // with nothing visible to act on.

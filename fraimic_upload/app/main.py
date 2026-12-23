@@ -92,7 +92,17 @@ async def status() -> dict[str, Any]:
     config = config_store.load_config()
     if config is None:
         return {"configured": False}
-    return {"configured": True, "host": config["host"], "panel_size": config["panel_size"]}
+    return {
+        "configured": True,
+        "host": config["host"],
+        "panel_size": config["panel_size"],
+        # The staged photo is server-side, shared by whoever opens this
+        # page (no per-browser/session state) -- lets a fresh page load
+        # (a different browser, a reload, re-opening the ingress panel)
+        # re-show the preview of whatever's already staged, instead of
+        # looking empty until a new photo is chosen.
+        "has_staged_photo": app.state.staged_photo is not None,
+    }
 
 
 @app.post("/api/discover")
