@@ -23,6 +23,16 @@ def test_status_when_unconfigured():
     assert res.json() == {"configured": False}
 
 
+def test_icon_and_manifest_are_served():
+    with TestClient(app) as client:
+        icon_res = client.get("/icon.png")
+        manifest_res = client.get("/manifest.json")
+    assert icon_res.status_code == 200
+    assert icon_res.headers["content-type"] == "image/png"
+    assert manifest_res.status_code == 200
+    assert manifest_res.json()["icons"][0]["src"] == "icon.png"
+
+
 def test_configure_then_status_reflects_it(monkeypatch):
     async def fake_probe_frame(session, host):
         return {"info_page": {"panel_size": "13.3"}}

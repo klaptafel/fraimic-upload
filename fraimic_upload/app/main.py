@@ -45,6 +45,16 @@ async def index() -> FileResponse:
     return FileResponse(_STATIC_DIR / "index.html")
 
 
+@app.get("/icon.png")
+async def icon() -> FileResponse:
+    return FileResponse(_STATIC_DIR / "icon.png")
+
+
+@app.get("/manifest.json")
+async def manifest() -> FileResponse:
+    return FileResponse(_STATIC_DIR / "manifest.json", media_type="application/manifest+json")
+
+
 @app.get("/api/status")
 async def status() -> dict[str, Any]:
     config = config_store.load_config()
