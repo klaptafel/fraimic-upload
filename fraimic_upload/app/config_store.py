@@ -22,7 +22,14 @@ import os
 from pathlib import Path
 from typing import TypedDict
 
-from .const import DEFAULT_DEVICE_ORIENTATION, DEFAULT_DITHER, DEFAULT_FIT
+from .const import (
+    DEFAULT_BRIGHTNESS,
+    DEFAULT_CONTRAST,
+    DEFAULT_DEVICE_ORIENTATION,
+    DEFAULT_DITHER,
+    DEFAULT_FIT,
+    DEFAULT_SATURATION,
+)
 
 
 class DeviceSnapshot(TypedDict):
@@ -49,6 +56,9 @@ class FrameRecord(TypedDict):
     fit: str
     dither: str
     orientation: str
+    brightness: float
+    contrast: float
+    saturation: float
     device_snapshot: DeviceSnapshot | None
 
 
@@ -102,6 +112,12 @@ def add_frame(frame_id: str, host: str, panel_size: str | None, name: str) -> Fr
         "fit": existing["fit"] if existing else DEFAULT_FIT,
         "dither": existing["dither"] if existing else DEFAULT_DITHER,
         "orientation": existing["orientation"] if existing else DEFAULT_DEVICE_ORIENTATION,
+        # .get(), not bare indexing, for these three specifically -- a
+        # frame added before this version's own record gained them would
+        # otherwise KeyError the next time it's re-added/re-probed.
+        "brightness": existing.get("brightness", DEFAULT_BRIGHTNESS) if existing else DEFAULT_BRIGHTNESS,
+        "contrast": existing.get("contrast", DEFAULT_CONTRAST) if existing else DEFAULT_CONTRAST,
+        "saturation": existing.get("saturation", DEFAULT_SATURATION) if existing else DEFAULT_SATURATION,
         "device_snapshot": existing["device_snapshot"] if existing else None,
     }
     frames[frame_id] = record
@@ -118,11 +134,26 @@ def rename_frame(frame_id: str, name: str) -> None:
         _write(data)
 
 
-def save_conversion_settings(frame_id: str, fit: str, dither: str, orientation: str) -> None:
+def save_conversion_settings(
+    frame_id: str,
+    fit: str,
+    dither: str,
+    orientation: str,
+    brightness: float,
+    contrast: float,
+    saturation: float,
+) -> None:
     data = _raw_data()
     frames = data.get("frames") or {}
     if frame_id in frames:
-        frames[frame_id].update(fit=fit, dither=dither, orientation=orientation)
+        frames[frame_id].update(
+            fit=fit,
+            dither=dither,
+            orientation=orientation,
+            brightness=brightness,
+            contrast=contrast,
+            saturation=saturation,
+        )
         _write(data)
 
 

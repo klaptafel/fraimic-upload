@@ -25,7 +25,14 @@ from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import config_store, discovery, frame_api
-from .const import DEFAULT_DEVICE_ORIENTATION, DEFAULT_DITHER, DEFAULT_FIT
+from .const import (
+    DEFAULT_BRIGHTNESS,
+    DEFAULT_CONTRAST,
+    DEFAULT_DEVICE_ORIENTATION,
+    DEFAULT_DITHER,
+    DEFAULT_FIT,
+    DEFAULT_SATURATION,
+)
 from .frame_types import FrameType, device_key_from_info, frame_type_for_size
 from .image_converter import convert_image
 
@@ -54,12 +61,20 @@ async def _lifespan(app: FastAPI):
 
 
 async def _convert_staged(
-    staged_photo: bytes, frame_type: FrameType, fit: str, dither: str, orientation: str
+    staged_photo: bytes,
+    frame_type: FrameType,
+    fit: str,
+    dither: str,
+    orientation: str,
+    brightness: float,
+    contrast: float,
+    saturation: float,
 ) -> tuple[bytes, bytes]:
     """Runs convert_image on the already-staged source bytes -- shared by
     /api/preview (which only needs the resulting PNG) and /api/send (which
     also needs the .bin to actually upload), so changing fit/dither/
-    orientation never requires re-sending the original photo."""
+    orientation/brightness/contrast/saturation never requires re-sending
+    the original photo."""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None,
@@ -68,6 +83,9 @@ async def _convert_staged(
             fit=fit,
             device_orientation=orientation,
             dither=dither,
+            brightness=brightness,
+            contrast=contrast,
+            saturation=saturation,
             width=frame_type.width,
             height=frame_type.height,
             byte_layout=frame_type.byte_layout,
@@ -144,6 +162,11 @@ async def status() -> dict[str, Any]:
         "fit": active["fit"],
         "dither": active["dither"],
         "orientation": active["orientation"],
+        # .get(), not bare indexing: a frame added before these sliders
+        # existed won't have them in its stored record yet.
+        "brightness": active.get("brightness", DEFAULT_BRIGHTNESS),
+        "contrast": active.get("contrast", DEFAULT_CONTRAST),
+        "saturation": active.get("saturation", DEFAULT_SATURATION),
         # Whatever device telemetry was last successfully fetched for
         # THIS frame (see /api/refresh_frame_info) -- read from disk
         # only, no network call here, so a page load never blocks on
@@ -242,11 +265,15 @@ async def preview(
     fit: str = Form(DEFAULT_FIT),
     dither: str = Form(DEFAULT_DITHER),
     orientation: str = Form(DEFAULT_DEVICE_ORIENTATION),
+    brightness: float = Form(DEFAULT_BRIGHTNESS),
+    contrast: float = Form(DEFAULT_CONTRAST),
+    saturation: float = Form(DEFAULT_SATURATION),
 ) -> JSONResponse:
     """Converts and returns a preview PNG, without sending anything to the
     frame. `file` is only given the first time (or when choosing a new
-    photo); every later call (just switching dither/fit/orientation)
-    omits it and reuses the already-staged photo for the active frame."""
+    photo); every later call (just switching dither/fit/orientation/the
+    enhancement sliders) omits it and reuses the already-staged photo for
+    the active frame."""
     active = config_store.get_active_frame()
     if active is None:
         return JSONResponse(
@@ -262,14 +289,18 @@ async def preview(
 
     frame_type = frame_type_for_size(active["panel_size"])
     try:
-        _, preview_png = await _convert_staged(staged_photo, frame_type, fit, dither, orientation)
+        _, preview_png = await _convert_staged(
+            staged_photo, frame_type, fit, dither, orientation, brightness, contrast, saturation
+        )
     except Exception:  # noqa: BLE001
         _LOGGER.exception("Could not convert staged photo")
         return JSONResponse(
             {"ok": False, "message": "Could not read this as an image."}, status_code=400
         )
 
-    config_store.save_conversion_settings(active["id"], fit, dither, orientation)
+    config_store.save_conversion_settings(
+        active["id"], fit, dither, orientation, brightness, contrast, saturation
+    )
     return JSONResponse(
         {"ok": True, "preview_png_base64": base64.b64encode(preview_png).decode("ascii")}
     )
@@ -280,10 +311,14 @@ async def send(
     fit: str = Form(DEFAULT_FIT),
     dither: str = Form(DEFAULT_DITHER),
     orientation: str = Form(DEFAULT_DEVICE_ORIENTATION),
+    brightness: float = Form(DEFAULT_BRIGHTNESS),
+    contrast: float = Form(DEFAULT_CONTRAST),
+    saturation: float = Form(DEFAULT_SATURATION),
 ) -> JSONResponse:
     """Re-converts the active frame's already-staged photo with the
-    current fit/dither/orientation and sends it to the frame -- no file
-    upload needed here, /api/preview already staged it."""
+    current fit/dither/orientation/enhancement sliders and sends it to
+    the frame -- no file upload needed here, /api/preview already staged
+    it."""
     active = config_store.get_active_frame()
     if active is None:
         return JSONResponse(
@@ -297,7 +332,9 @@ async def send(
 
     frame_type = frame_type_for_size(active["panel_size"])
     try:
-        bin_data, preview_png = await _convert_staged(staged_photo, frame_type, fit, dither, orientation)
+        bin_data, preview_png = await _convert_staged(
+            staged_photo, frame_type, fit, dither, orientation, brightness, contrast, saturation
+        )
     except Exception:  # noqa: BLE001
         _LOGGER.exception("Could not convert staged photo")
         return JSONResponse(
@@ -312,7 +349,9 @@ async def send(
     except (aiohttp.ClientError, TimeoutError):
         return JSONResponse({"ok": False, "message": _UNREACHABLE_MESSAGE}, status_code=502)
 
-    config_store.save_conversion_settings(active["id"], fit, dither, orientation)
+    config_store.save_conversion_settings(
+        active["id"], fit, dither, orientation, brightness, contrast, saturation
+    )
     return JSONResponse(
         {
             "ok": True,

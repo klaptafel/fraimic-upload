@@ -46,3 +46,13 @@ DEFAULT_DITHER = "atkinson"
 
 DEVICE_ORIENTATIONS = ("portrait", "landscape")
 DEFAULT_DEVICE_ORIENTATION = "portrait"
+
+# Image-enhancement sliders, exposed in the UI so a dithering-quality
+# comparison against real hardware can be dialed in directly instead of
+# needing a code change + update each time. 1.0 means "as shot" for all
+# three (Pillow's ImageEnhance convention).
+DEFAULT_BRIGHTNESS = 1.0
+DEFAULT_CONTRAST = 1.0
+DEFAULT_SATURATION = 1.0
+ENHANCEMENT_MIN = 0.5
+ENHANCEMENT_MAX = 1.5

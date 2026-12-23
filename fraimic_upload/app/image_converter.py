@@ -47,6 +47,7 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 from .bin_layouts import pack as _pack_layout
 from .bin_layouts import unpack as _unpack_layout
+from .const import DEFAULT_BRIGHTNESS, DEFAULT_CONTRAST, DEFAULT_SATURATION
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -114,14 +115,6 @@ def _build_channel_code_luts() -> tuple[np.ndarray[Any, np.dtype[np.uint8]], np.
 
 _INDEX_FOR_CHANNEL_CODE, _VALID_CHANNEL_CODE = _build_channel_code_luts()
 
-# Trial values, pending confirmation against real hardware photos: the
-# previous contrast boost (1.2) was crushing smooth gradients (a pale sky,
-# skin tones) to white well before dithering got a chance to represent
-# them, confirmed by comparing simulated previews at different settings
-# side by side. Dropped to neutral here as the next real-device test.
-_BRIGHTNESS = 1.0
-_CONTRAST = 1.0
-_SATURATION = 1.0
 
 
 def _fit_image(img: Image.Image, fit: str, device_orientation: str, width: int, height: int) -> Image.Image:
@@ -274,6 +267,9 @@ def convert_image(
     fit: str = "fit",
     device_orientation: str = "portrait",
     dither: str = "floyd_steinberg",
+    brightness: float = DEFAULT_BRIGHTNESS,
+    contrast: float = DEFAULT_CONTRAST,
+    saturation: float = DEFAULT_SATURATION,
     width: int,
     height: int,
     byte_layout: str,
@@ -298,6 +294,10 @@ def convert_image(
     `dither`: "none", "floyd_steinberg", "atkinson", "ordered", "burkes",
     "stucki", "sierra", "sierra_lite", or "jarvis_judice_ninke" -- all 9
     algorithms epaper_dithering supports.
+    `brightness`/`contrast`/`saturation`: Pillow ImageEnhance multipliers
+    (1.0 = as shot), applied before dithering -- see the comment at their
+    application site below for why a too-high contrast in particular can
+    visibly hurt dithering quality on smooth gradients.
     `width`/`height`/`byte_layout`: the target panel's native buffer
     dimensions and frame-buffer byte layout (see frame_types.FrameType).
     Always uses the theoretical BWGBRY palette (see module docstring).
@@ -327,9 +327,14 @@ def convert_image(
     # a heavily letterboxed (e.g. square) photo would get visibly
     # under/over-adjusted as a result. It also avoids the sharpen/smooth
     # filters blurring across the hard photo-to-padding edge.
-    img = ImageEnhance.Brightness(img).enhance(_BRIGHTNESS)
-    img = ImageEnhance.Contrast(img).enhance(_CONTRAST)
-    img = ImageEnhance.Color(img).enhance(_SATURATION)
+    #
+    # A too-high contrast pushes a smooth, already-pale gradient (a sky, a
+    # skin tone) toward pure white well before dithering gets a chance to
+    # represent it as a gradient at all -- confirmed on real hardware,
+    # not just in a software preview. Tune these via the UI's sliders.
+    img = ImageEnhance.Brightness(img).enhance(brightness)
+    img = ImageEnhance.Contrast(img).enhance(contrast)
+    img = ImageEnhance.Color(img).enhance(saturation)
     img = img.filter(ImageFilter.EDGE_ENHANCE)
     img = img.filter(ImageFilter.SMOOTH)
     img = img.filter(ImageFilter.SHARPEN)

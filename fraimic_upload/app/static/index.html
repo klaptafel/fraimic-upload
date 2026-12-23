@@ -129,6 +129,20 @@
     color: var(--ink);
   }
 
+  /* The enhancement sliders: for dialing in a dithering-quality setting
+     against real hardware photos, not a settings page -- hence the
+     live numeric readout next to each label (so an exact value is easy
+     to read back and report). */
+  .slider-label { display: flex; justify-content: space-between; align-items: baseline; }
+  .slider-value { font-weight: 400; color: var(--ink); font-variant-numeric: tabular-nums; }
+  input[type="range"] {
+    display: block;
+    width: 100%;
+    margin-top: 0.4rem;
+    accent-color: var(--accent);
+  }
+  #resetSlidersBtn { display: block; margin-top: 0.5rem; }
+
   /* Frame info card: what's connected, its battery/sync freshness at a
      glance, and everything else behind one disclosure -- see the
      design critique this was built from (information architecture,
@@ -334,6 +348,17 @@
         </select>
       </label>
 
+      <label class="slider-label">Brightness <span id="brightnessValue" class="slider-value">1.00</span>
+        <input type="range" id="brightness" min="0.5" max="1.5" step="0.05" value="1.0">
+      </label>
+      <label class="slider-label">Contrast <span id="contrastValue" class="slider-value">1.00</span>
+        <input type="range" id="contrast" min="0.5" max="1.5" step="0.05" value="1.0">
+      </label>
+      <label class="slider-label">Saturation <span id="saturationValue" class="slider-value">1.00</span>
+        <input type="range" id="saturation" min="0.5" max="1.5" step="0.05" value="1.0">
+      </label>
+      <button id="resetSlidersBtn" type="button" class="link">Reset to 1.00 / 1.00 / 1.00</button>
+
       <p><button id="sendBtn" disabled>Send to frame</button></p>
       <div id="status"></div>
     </div>
@@ -376,7 +401,20 @@ function setStatus(elId, message, kind) {
 }
 
 function currentOptions() {
-  return { fit: $("fit").value, dither: $("dither").value, orientation: $("orientation").value };
+  return {
+    fit: $("fit").value,
+    dither: $("dither").value,
+    orientation: $("orientation").value,
+    brightness: $("brightness").value,
+    contrast: $("contrast").value,
+    saturation: $("saturation").value,
+  };
+}
+
+function updateSliderReadouts() {
+  for (const id of ["brightness", "contrast", "saturation"]) {
+    $(id + "Value").textContent = parseFloat($(id).value).toFixed(2);
+  }
 }
 
 function showPreviewImage(show) {
@@ -442,6 +480,9 @@ async function requestPreview(file) {
   body.append("fit", opts.fit);
   body.append("dither", opts.dither);
   body.append("orientation", opts.orientation);
+  body.append("brightness", opts.brightness);
+  body.append("contrast", opts.contrast);
+  body.append("saturation", opts.saturation);
 
   setStatus("previewStatus", "Converting preview...", "");
   try {
@@ -509,6 +550,10 @@ async function refreshStatus() {
     $("fit").value = data.fit;
     $("dither").value = data.dither;
     $("orientation").value = data.orientation;
+    $("brightness").value = data.brightness;
+    $("contrast").value = data.contrast;
+    $("saturation").value = data.saturation;
+    updateSliderReadouts();
 
     if (data.has_staged_photo) {
       // A photo is already staged server-side (from this or any other
@@ -545,6 +590,22 @@ for (const id of ["fit", "dither", "orientation"]) {
   });
 }
 
+for (const id of ["brightness", "contrast", "saturation"]) {
+  $(id).addEventListener("input", updateSliderReadouts);
+  // "change" (released, not every drag tick) -- each re-preview re-runs
+  // the whole dither pipeline server-side, too slow to fire on every
+  // intermediate value while dragging.
+  $(id).addEventListener("change", () => {
+    if (hasStagedPhoto) requestPreview(null);
+  });
+}
+
+$("resetSlidersBtn").addEventListener("click", () => {
+  for (const id of ["brightness", "contrast", "saturation"]) $(id).value = "1.0";
+  updateSliderReadouts();
+  if (hasStagedPhoto) requestPreview(null);
+});
+
 $("sendBtn").addEventListener("click", async () => {
   $("sendBtn").disabled = true;
   setStatus("status", "Converting and sending...", "");
@@ -554,6 +615,9 @@ $("sendBtn").addEventListener("click", async () => {
   body.append("fit", opts.fit);
   body.append("dither", opts.dither);
   body.append("orientation", opts.orientation);
+  body.append("brightness", opts.brightness);
+  body.append("contrast", opts.contrast);
+  body.append("saturation", opts.saturation);
 
   try {
     const res = await fetch("api/send", { method: "POST", body });
