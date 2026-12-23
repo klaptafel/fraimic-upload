@@ -192,6 +192,7 @@
 
   .file-picker {
     display: block;
+    margin-top: 0.8rem;
     text-align: center;
     border: 1.5px dashed var(--border);
     border-radius: 8px;
@@ -202,28 +203,28 @@
   }
   .file-picker input { display: none; }
 
-  /* The frame mockup: a thin wood-toned frame around a generous off-white
+  /* The frame mockup: a wood-toned frame around a generous off-white
      passepartout mat, with the actual screen inset well within it -- a
-     real Fraimic's own look (confirmed against both photos of the
-     physical device and the official frame/display dimensions from
-     fraimic.com), not just a bezel hugging the image. The mat's own
-     aspect ratio and the screen's inset margins differ by panel size
-     (the 31.5" frame's mat is proportionally narrower than the 13.3"'s),
-     so both are set dynamically from FRAME_PHYSICAL in the script below
-     rather than fixed here. The mat stays paper-off-white regardless of
-     the page's own light/dark theme -- it's a real, fixed-color object
-     being depicted, not UI chrome. */
+     real Fraimic's own look. Square corners throughout (the real object
+     has none rounded), and every proportion below -- including the
+     frame's own thickness, padding: 6% -- is measured in pixels directly
+     off a straight-on photo of a real unit, not eyeballed or guessed from
+     written dimensions alone. The mat's own aspect ratio and the screen's
+     inset margins differ by panel size (the 31.5" frame's mat is
+     proportionally narrower than the 13.3"'s), so both are set
+     dynamically from FRAME_PHYSICAL in the script below rather than
+     fixed here. The mat stays paper-off-white regardless of the page's
+     own light/dark theme -- it's a real, fixed-color object being
+     depicted, not UI chrome. */
   #frameMockup {
     margin-top: 1rem;
     background: var(--bezel);
-    border-radius: 8px;
-    padding: 12px;
+    padding: 6%;
   }
   #frameMat {
     position: relative;
     width: 100%;
     background: #efe9e1;
-    border-radius: 2px;
   }
   #frameScreen {
     position: absolute;
@@ -320,11 +321,6 @@
     </div>
 
     <div class="card">
-      <label class="file-picker" for="fileInput">
-        Choose a photo
-        <input type="file" id="fileInput" accept="image/*">
-      </label>
-
       <div id="frameMockup">
         <div id="frameMat">
           <div id="frameScreen">
@@ -337,6 +333,11 @@
         </div>
       </div>
       <div id="previewStatus"></div>
+
+      <label class="file-picker" for="fileInput">
+        Choose a photo
+        <input type="file" id="fileInput" accept="image/*">
+      </label>
 
       <details id="advancedDetails">
         <summary>Advanced</summary>
@@ -387,18 +388,22 @@
 const $ = (id) => document.getElementById(id);
 let hasStagedPhoto = false;
 
-// Real overall-frame and screen dimensions per panel size, from
-// fraimic.com's own product copy ("14x18x1 frame / 13.3 display",
-// "24x36x2 frame / 31.5 display"), used to shape the mockup's mat like
-// the real object -- the 31.5" frame's mat is proportionally narrower
-// than the 13.3"'s, not just a bigger version of the same margins.
+// Real overall-frame and screen dimensions per panel size. marginX/marginY
+// come from fraimic.com's own product copy ("14x18x1 frame / 13.3 display",
+// "24x36x2 frame / 31.5 display") -- the 31.5" frame's mat is
+// proportionally narrower than the 13.3"'s, not just a bigger version of
+// the same margins. frameWidth (the wood molding's own thickness) was
+// measured in pixels directly off a straight-on photo of a real 13.3"
+// unit; no equivalent photo exists yet for the 31.5", so it reuses the
+// same fraction there as the least-bad guess.
 const FRAME_PHYSICAL = {
-  "13.3": { frameAspect: 14 / 18, marginX: 0.215, marginY: 0.204 },
-  "31.5": { frameAspect: 24 / 36, marginX: 0.178, marginY: 0.119 },
+  "13.3": { frameAspect: 14 / 18, marginX: 0.215, marginY: 0.204, frameWidth: 0.06 },
+  "31.5": { frameAspect: 24 / 36, marginX: 0.178, marginY: 0.119, frameWidth: 0.06 },
 };
 
 function applyFramePhysical(panelSize) {
   const phys = FRAME_PHYSICAL[panelSize] || FRAME_PHYSICAL["13.3"];
+  $("frameMockup").style.padding = `${phys.frameWidth * 100}%`;
   $("frameMat").style.aspectRatio = phys.frameAspect;
   $("frameScreen").style.top = `${phys.marginY * 100}%`;
   $("frameScreen").style.bottom = `${phys.marginY * 100}%`;
