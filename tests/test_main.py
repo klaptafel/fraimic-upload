@@ -657,6 +657,56 @@ def test_send_progress_reports_waking_once_the_frame_proves_unreachable(monkeypa
     assert seen.get("phase") == "waking"
 
 
+def test_send_cancel_without_anything_in_flight_reports_not_ok():
+    with TestClient(app) as client:
+        res = client.post("/api/send_cancel")
+    assert res.json() == {"ok": False}
+
+
+def test_send_cancel_stops_a_pending_send(monkeypatch):
+    import threading
+
+    started = threading.Event()
+
+    async def fake_upload_waiting_for_frame(session, host, bin_data, on_waiting=None):
+        started.set()
+        await asyncio.sleep(10)  # would hang the test if cancel didn't actually work
+        raise AssertionError("should have been cancelled before this ever resolves")
+
+    monkeypatch.setattr(
+        "fraimic_upload.app.main.frame_api.upload_waiting_for_frame", fake_upload_waiting_for_frame
+    )
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+
+        result = {}
+
+        def run_send():
+            result["response"] = client.post(
+                "/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"}
+            )
+
+        thread = threading.Thread(target=run_send)
+        thread.start()
+        assert started.wait(timeout=5), "the fake upload never started"
+
+        cancel_res = client.post("/api/send_cancel")
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "cancelling /api/send never let the request finish"
+
+        entries = client.get("/api/activity_log").json()["entries"]
+
+    assert cancel_res.json() == {"ok": True}
+    assert result["response"].json() == {"ok": False, "cancelled": True, "message": "Cancelled."}
+    assert entries[0]["kind"] == "send_cancelled"
+
+
 def test_activity_log_is_scoped_to_the_active_frame(monkeypatch):
     with TestClient(app) as client:
         first = _configure_fake_frame(client, monkeypatch, host="1.2.3.4", device_key="frame-a")

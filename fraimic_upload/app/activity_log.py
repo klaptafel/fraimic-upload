@@ -19,7 +19,14 @@ from . import config_store
 from .const import ACTIVITY_LOG_MAX_ENTRIES
 
 EventKind = Literal[
-    "sending", "sent", "send_failed", "auto_resend", "auto_resend_failed", "online", "offline"
+    "sending",
+    "sent",
+    "send_failed",
+    "send_cancelled",
+    "auto_resend",
+    "auto_resend_failed",
+    "online",
+    "offline",
 ]
 
 

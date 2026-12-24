@@ -258,6 +258,7 @@
      physical (tap the frame) -- given the accent color so it doesn't
      read as just another passive status line. */
   #sendCaption.waking { color: var(--accent); }
+  #cancelSendBtn { margin-top: 0.6rem; }
 
   /* The frame mockup: a wood-toned frame around a generous off-white
      passepartout mat, with the actual screen inset well within it -- a
@@ -360,21 +361,24 @@
     filter: grayscale(70%) brightness(0.55);
     transition: filter 0.6s ease;
   }
+  /* Bottom-right of the screen, not centered -- confirmed that's the
+     real frame's own wake-tap zone (the same corner as its hidden voice
+     feature touch zone, see #frameLed's own comment below -- waking it
+     and invoking voice turn out to share that one spot). */
   #tapHint {
     display: none;
     position: absolute;
-    top: 50%;
-    left: 50%;
+    right: 8%;
+    bottom: 8%;
     width: 15%;
     color: #fff;
     filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6));
-    transform: translate(-50%, -50%);
     animation: tap-bounce 1.3s ease-in-out infinite;
   }
   #frameScreen.fx-waking #tapHint { display: block; }
   @keyframes tap-bounce {
-    0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.85; }
-    50% { transform: translate(-50%, -42%) scale(1.15); opacity: 1; }
+    0%, 100% { transform: scale(1); opacity: 0.85; }
+    50% { transform: scale(1.18) translateY(-8%); opacity: 1; }
   }
   #doneBadge {
     position: absolute;
@@ -395,8 +399,9 @@
 
   /* The real frame's own status LED: centered in the bottom mat strip
      (confirmed against a real unit -- not the bottom-right corner, that's
-     a separate, unrelated hidden touch zone for the frame's own voice
-     feature, nothing to do with this app). Hidden by default: off is the
+     a separate hidden touch zone for the frame's own voice feature --
+     also, it turns out, where tapping wakes the frame, hence #tapHint
+     pointing there instead of here). Hidden by default: off is the
      frame's own normal "nothing to report" look, matching how understated
      it is on the real object. Position set dynamically in
      applyFramePhysical, same as frameScreen's own inset. */
@@ -515,6 +520,7 @@
       </div>
       <div id="previewStatus"></div>
       <div id="sendCaption" aria-live="polite"></div>
+      <button id="cancelSendBtn" type="button" class="secondary" style="display:none">Cancel</button>
 
       <label class="file-picker" for="fileInput">
         Choose a photo
@@ -674,17 +680,25 @@ function setSendOverlay(phase) {
   $("frameScreen").classList.toggle("fx-sending", phase === "sending");
   $("frameScreen").classList.toggle("fx-waking", phase === "waking");
   $("doneBadge").classList.toggle("show", phase === "done");
+  // Matches the real LED: off while asleep (not blinking -- it has
+  // nothing to show yet), a slow pulse only once it's actually awake
+  // and receiving a photo, solid once it's awake and idle again.
+  // "waking" means confirmed unreachable right now, so off, not pulsing.
   setLed(
-    phase === "sending" || phase === "waking" ? "processing" : phase === "done" ? "online" : "hidden"
+    phase === "sending" ? "processing" : phase === "done" ? "online" : "hidden"
   );
 
   const captions = {
     sending: "Sending to your frame…",
-    waking: "Your frame seems to be asleep — tap it to wake it up.",
+    waking: "Your frame seems to be asleep — tap its bottom-right corner to wake it up.",
     done: "Sent.",
   };
   $("sendCaption").textContent = captions[phase] || "";
   $("sendCaption").className = phase === "waking" ? "waking" : "";
+  // The one point of the whole overlay someone can still act on -- it
+  // sits inside #heroCard, which stays undimmed/clickable throughout
+  // (see the "send-active" CSS), unlike the rest of the page.
+  $("cancelSendBtn").style.display = phase === "sending" || phase === "waking" ? "block" : "none";
 
   if (sendOverlayCloseTimer) {
     clearTimeout(sendOverlayCloseTimer);
@@ -995,6 +1009,8 @@ $("resetSlidersBtn").addEventListener("click", () => {
   if (hasStagedPhoto) requestPreview(null);
 });
 
+let sendAbortController = null;
+
 $("sendBtn").addEventListener("click", async () => {
   $("sendBtn").disabled = true;
   $("fileInput").disabled = true;
@@ -1005,6 +1021,7 @@ $("sendBtn").addEventListener("click", async () => {
   // up to 10 minutes) instead of failing right away -- pollSendProgress
   // is what notices that and switches the overlay to "waking".
   sendProgressTimer = setInterval(pollSendProgress, 1000);
+  sendAbortController = new AbortController();
 
   const opts = currentOptions();
   const body = new FormData();
@@ -1016,7 +1033,7 @@ $("sendBtn").addEventListener("click", async () => {
   body.append("saturation", opts.saturation);
 
   try {
-    const res = await fetch("api/send", { method: "POST", body });
+    const res = await fetch("api/send", { method: "POST", body, signal: sendAbortController.signal });
     const data = await res.json();
     if (data.ok) {
       setSendOverlay("done");
@@ -1027,19 +1044,35 @@ $("sendBtn").addEventListener("click", async () => {
     } else {
       setSendOverlay(null);
       setLed(data.online ? "online" : "hidden");
-      setStatus("status", data.message || "Something went wrong.", "error");
+      setStatus("status", data.message || "Something went wrong.", data.cancelled ? "" : "error");
     }
   } catch (err) {
-    // Tells us nothing about the frame itself (this app's own server
-    // couldn't be reached) -- leave the LED as it was rather than guess.
     setSendOverlay(null);
-    setStatus("status", "Could not reach this app's own server.", "error");
+    if (err.name === "AbortError") {
+      // cancelSendBtn's own click already told the server to stop
+      // retrying -- this is just this fetch noticing it was cut off.
+      setStatus("status", "Cancelled.", "");
+    } else {
+      // Tells us nothing about the frame itself (this app's own server
+      // couldn't be reached) -- leave the LED as it was rather than guess.
+      setStatus("status", "Could not reach this app's own server.", "error");
+    }
   } finally {
     clearInterval(sendProgressTimer);
+    sendAbortController = null;
     $("sendBtn").disabled = !hasStagedPhoto;
     $("fileInput").disabled = false;
     $("fileInput").parentElement.classList.remove("disabled");
   }
+});
+
+$("cancelSendBtn").addEventListener("click", () => {
+  // Aborting here only stops this browser from waiting on the response --
+  // the actual retrying lives server-side, so it also has to be told
+  // directly to stop (otherwise the frame would still get the photo
+  // whenever it next woke up, quietly, after being "cancelled").
+  if (sendAbortController) sendAbortController.abort();
+  fetch("api/send_cancel", { method: "POST" }).catch(() => {});
 });
 
 let pendingFrameId = null;
@@ -1063,7 +1096,7 @@ async function scanNow() {
     const data = await res.json();
     if (!data.candidates.length) {
       $("searchStatus").textContent =
-        "Couldn't find a Fraimic on your network. If it's asleep, tap it to wake it up, then search again.";
+        "Couldn't find a Fraimic on your network. If it's asleep, tap its bottom-right corner to wake it up, then search again.";
     } else {
       $("searchStatus").textContent = "Choose a frame:";
       for (const c of data.candidates) {

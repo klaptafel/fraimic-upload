@@ -44,7 +44,7 @@ _STATIC_DIR = Path(__file__).parent / "static"
 
 _UNREACHABLE_MESSAGE = (
     "The frame never woke up after several minutes of trying. "
-    "Tap it to wake it up, then try again."
+    "Tap its bottom-right corner to wake it up, then try again."
 )
 
 
@@ -69,6 +69,11 @@ async def _lifespan(app: FastAPI):
     # the moment that send call ends (success or failure), so a frame
     # with nothing in flight simply has no entry.
     app.state.send_progress = {}
+    # The task currently running /api/send's own upload_waiting_for_frame
+    # call, per frame id -- /api/send_cancel cancels it directly. Also
+    # in-memory only; a cancel only makes sense against a send that's
+    # still running in this same process.
+    app.state.send_tasks = {}
     app.state.resend_guard_task = asyncio.create_task(_resend_guard_loop(app))
     try:
         yield
@@ -432,8 +437,8 @@ async def send(
     it out (retrying every 30s for up to 10 minutes, via
     frame_api.upload_waiting_for_frame) rather than failing immediately
     and requiring the page to be re-triggered by hand once it wakes --
-    the frontend's own "Converting and sending..." status stays up for
-    however long that takes."""
+    the frontend's own send-overlay stays up for however long that
+    takes, with a /api/send_cancel to call off that wait early."""
     active = config_store.get_active_frame()
     if active is None:
         return JSONResponse(
@@ -459,15 +464,27 @@ async def send(
     # Logged as its own entry, separate from the "sent"/"send_failed"
     # outcome below -- so Activity shows the attempt itself, not only
     # whatever it eventually resolved to.
-    activity_log.add(active["id"], "sending", "Sending to frame.")
+    activity_log.add(active["id"], "sending", "Sending to frame...")
     app.state.send_progress[active["id"]] = {"phase": "sending"}
 
     def _mark_waiting() -> None:
         app.state.send_progress[active["id"]] = {"phase": "waking"}
 
+    # A real task, not a bare await -- /api/send_cancel needs something
+    # it can call .cancel() on from a separate request while this one is
+    # still in its up-to-10-minute wait, to actually stop the retrying
+    # (not just stop this response from being read, which alone wouldn't
+    # free the frame's send up for a fresh attempt with new settings).
     session: aiohttp.ClientSession = app.state.session
+    task = asyncio.ensure_future(
+        frame_api.upload_waiting_for_frame(session, active["host"], bin_data, on_waiting=_mark_waiting)
+    )
+    app.state.send_tasks[active["id"]] = task
     try:
-        await frame_api.upload_waiting_for_frame(session, active["host"], bin_data, on_waiting=_mark_waiting)
+        await task
+    except asyncio.CancelledError:
+        activity_log.add(active["id"], "send_cancelled", "Cancelled.")
+        return JSONResponse({"ok": False, "cancelled": True, "message": "Cancelled."})
     except frame_api.FrameError as err:
         # The frame answered (with an error), so it's awake -- only the
         # ClientError/TimeoutError case below means genuinely unreachable.
@@ -479,6 +496,11 @@ async def send(
         activity_log.add(active["id"], "send_failed", _UNREACHABLE_MESSAGE)
         return JSONResponse({"ok": False, "online": False, "message": _UNREACHABLE_MESSAGE}, status_code=502)
     finally:
+        # Only removes this call's own task -- a newer /api/send call for
+        # the same frame (shouldn't normally overlap, but just in case)
+        # may have already replaced it in the dict by the time this runs.
+        if app.state.send_tasks.get(active["id"]) is task:
+            app.state.send_tasks.pop(active["id"], None)
         app.state.send_progress.pop(active["id"], None)
 
     config_store.save_conversion_settings(
@@ -514,3 +536,21 @@ async def send_progress() -> dict[str, Any]:
     if active is None:
         return {"phase": None}
     return app.state.send_progress.get(active["id"], {"phase": None})
+
+
+@app.post("/api/send_cancel")
+async def send_cancel() -> dict[str, Any]:
+    """Cancels the active frame's in-flight /api/send, if there is one --
+    lets someone back out of the up-to-10-minute wake-wait instead of
+    being stuck looking at the send-overlay with no way out. Cancelling
+    the task (not just abandoning the response client-side) actually
+    stops the retrying, so the frame is immediately free for a fresh
+    attempt with different settings rather than still being quietly
+    retried in the background."""
+    active = config_store.get_active_frame()
+    if active is None:
+        return {"ok": False}
+    task = app.state.send_tasks.get(active["id"])
+    if task is not None:
+        task.cancel()
+    return {"ok": task is not None}
