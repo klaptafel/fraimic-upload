@@ -718,7 +718,11 @@ function setSendOverlay(phase) {
   );
 
   const captions = {
-    sending: "Sending to your frame…",
+    // "Connecting", not "Sending" -- at this point nothing has actually
+    // confirmed the frame is even awake yet (that only becomes certain
+    // once this either succeeds outright or pollSendProgress reports
+    // "waking"), so claiming it's already sending would be a guess.
+    sending: "Connecting to your frame…",
     waking: "Your frame seems to be asleep — tap its bottom-right corner to wake it up.",
     done: "Sent.",
   };
