@@ -754,7 +754,13 @@ function pollSendProgress() {
   fetch("api/send_progress")
     .then((res) => res.json())
     .then((data) => {
-      if (data.phase === "waking") setSendOverlay("waking");
+      // A poll already in flight when /api/send itself resolves can land
+      // its response after the overlay has already moved on to "done"/
+      // an error -- without this guard that stale "waking" would stomp
+      // back over a state that's already final (the frame did answer,
+      // the overlay just hadn't heard about it from this particular
+      // request yet).
+      if (!sendResolved && data.phase === "waking") setSendOverlay("waking");
     })
     .catch(() => {});
 }
@@ -1043,6 +1049,7 @@ $("resetSlidersBtn").addEventListener("click", () => {
 });
 
 let sendAbortController = null;
+let sendResolved = false;
 
 $("sendBtn").addEventListener("click", async () => {
   $("sendBtn").disabled = true;
@@ -1053,6 +1060,7 @@ $("sendBtn").addEventListener("click", async () => {
   // If the frame is asleep, the server itself waits it out (retrying for
   // up to 10 minutes) instead of failing right away -- pollSendProgress
   // is what notices that and switches the overlay to "waking".
+  sendResolved = false;
   sendProgressTimer = setInterval(pollSendProgress, 1000);
   sendAbortController = new AbortController();
 
@@ -1067,6 +1075,7 @@ $("sendBtn").addEventListener("click", async () => {
 
   try {
     const res = await fetch("api/send", { method: "POST", body, signal: sendAbortController.signal });
+    sendResolved = true;
     const data = await res.json();
     if (data.ok) {
       setSendOverlay("done");
@@ -1080,6 +1089,7 @@ $("sendBtn").addEventListener("click", async () => {
       setStatus("status", data.message || "Something went wrong.", data.cancelled ? "" : "error");
     }
   } catch (err) {
+    sendResolved = true;
     setSendOverlay(null);
     if (err.name === "AbortError") {
       // cancelSendBtn's own click already told the server to stop
