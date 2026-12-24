@@ -306,6 +306,16 @@
     margin: 0;
     transform: translate(-50%, -50%) rotate(-90deg);
   }
+  /* Unlike a real photo (which the backend itself pre-rotates, so
+     turning the whole mockup lands it upright again), the empty-state
+     icon/text is this app's own UI, not simulated device content -- it
+     should stay readable, not spin along with the frame. Countering
+     frameMockup's own -90deg here, as a second transform with no effect
+     on layout/wrapping (only frameMockup's rotation affects what box
+     this is centered in), keeps it upright and still centered. */
+  #frameMockupWrap.is-landscape #frameEmpty {
+    transform: rotate(90deg);
+  }
   #frameMat {
     position: relative;
     width: 100%;
@@ -361,21 +371,28 @@
     filter: grayscale(70%) brightness(0.55);
     transition: filter 0.6s ease;
   }
-  /* Bottom-right of the screen, not centered -- confirmed that's the
-     real frame's own wake-tap zone (the same corner as its hidden voice
-     feature touch zone, see #frameLed's own comment below -- waking it
-     and invoking voice turn out to share that one spot). */
+  /* The real frame's own wake-tap zone: where the screen's own right
+     edge (vertical line) crosses the status LED's own height
+     (horizontal line) -- a child of #frameMat, same as #frameLed, and
+     positioned the same way (via applyFramePhysical, right/bottom set
+     from the panel's own marginX/marginY so it tracks panel size same
+     as the LED does) rather than a fixed guess. A plain positioning
+     box: the actual bounce animates .tap-hint-icon inside it instead,
+     so that animation's own transform doesn't fight the positioning
+     translate() set from script. */
   #tapHint {
     display: none;
     position: absolute;
-    right: 8%;
-    bottom: 8%;
     width: 15%;
+  }
+  #tapHint.show { display: block; }
+  .tap-hint-icon {
+    display: block;
+    width: 100%;
     color: #fff;
     filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6));
     animation: tap-bounce 1.3s ease-in-out infinite;
   }
-  #frameScreen.fx-waking #tapHint { display: block; }
   @keyframes tap-bounce {
     0%, 100% { transform: scale(1); opacity: 0.85; }
     50% { transform: scale(1.18) translateY(-8%); opacity: 1; }
@@ -507,11 +524,13 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 15l-5-5L5 19"/></svg>
                 <div>Choose a photo to preview it here</div>
               </div>
-              <svg id="tapHint" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            </div>
+            <div id="frameLed"></div>
+            <div id="tapHint">
+              <svg class="tap-hint-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                 <path d="M9 11.5V6a1.5 1.5 0 0 1 3 0v4.2M12 10.2V5a1.5 1.5 0 0 1 3 0v5.2M15 10.3V7a1.5 1.5 0 0 1 3 0v6c0 3.3-2 6-5.5 6S6 19 6 15.3v-2.8a1.3 1.3 0 0 1 2.5-.4l.8 1.4"/>
               </svg>
             </div>
-            <div id="frameLed"></div>
             <svg id="doneBadge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
               <path d="M5 13l4 4L19 7"/>
             </svg>
@@ -647,6 +666,15 @@ function applyFramePhysical(panelSize, orientation) {
   $("frameLed").style.bottom = `${(phys.marginY / 2) * 100}%`;
   $("frameLed").style.transform = "translate(-50%, 50%)";
 
+  // Where the screen's own right edge (frameScreen sits marginX% in
+  // from frameMat's right) crosses the LED's own height (marginY/2%
+  // up from frameMat's bottom) -- same "position one edge there, then
+  // translate back by half its own size to center on that point"
+  // trick as frameLed just above, mirrored for the right-anchored axis.
+  $("tapHint").style.right = `${phys.marginX * 100}%`;
+  $("tapHint").style.bottom = `${(phys.marginY / 2) * 100}%`;
+  $("tapHint").style.transform = "translate(50%, 50%)";
+
   $("frameMockupWrap").style.setProperty("--frame-aspect", phys.frameAspect);
   $("frameMockupWrap").classList.toggle("is-landscape", orientation === "landscape");
 }
@@ -679,6 +707,7 @@ function setSendOverlay(phase) {
   );
   $("frameScreen").classList.toggle("fx-sending", phase === "sending");
   $("frameScreen").classList.toggle("fx-waking", phase === "waking");
+  $("tapHint").classList.toggle("show", phase === "waking");
   $("doneBadge").classList.toggle("show", phase === "done");
   // Matches the real LED: off while asleep (not blinking -- it has
   // nothing to show yet), a slow pulse only once it's actually awake

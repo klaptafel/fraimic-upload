@@ -53,11 +53,15 @@ async def _lifespan(app: FastAPI):
     app.state.session = aiohttp.ClientSession()
     # The photo currently staged for preview/send, per frame id -- kept in
     # memory for speed, but backed by config_store's own persisted copy
-    # (see save_staged_photo), so a restart (e.g. installing an update)
-    # doesn't silently discard it and force a re-upload. No session/
-    # multi-user handling beyond that: this app assumes one person
-    # driving it at a time, matching its own "eenvoud is key" brief --
-    # just possibly several frames.
+    # (see /api/send's own success path, the only place that writes it),
+    # so a restart (e.g. installing an update) doesn't silently discard
+    # the last photo actually on the frame and force a re-upload just to
+    # see it again. A newly chosen photo that was never successfully
+    # sent is NOT in that persisted copy, on purpose -- after a restart
+    # this always reflects what the frame actually shows, never an
+    # abandoned draft. No session/multi-user handling beyond that: this
+    # app assumes one person driving it at a time, matching its own
+    # "eenvoud is key" brief -- just possibly several frames.
     app.state.staged_photos = {
         f["id"]: photo
         for f in config_store.list_frames()
@@ -384,7 +388,11 @@ async def preview(
     frame. `file` is only given the first time (or when choosing a new
     photo); every later call (just switching dither/fit/orientation/the
     enhancement sliders) omits it and reuses the already-staged photo for
-    the active frame."""
+    the active frame.
+
+    Only kept in memory here, not yet persisted to disk -- see /api/send's
+    own success path for why: this is still just a candidate, not
+    confirmed to be what the frame actually shows."""
     active = config_store.get_active_frame()
     if active is None:
         return JSONResponse(
@@ -395,7 +403,6 @@ async def preview(
     if file is not None:
         raw_bytes = await file.read()
         app.state.staged_photos[active["id"]] = raw_bytes
-        config_store.save_staged_photo(active["id"], raw_bytes)
     staged_photo = app.state.staged_photos.get(active["id"])
     if staged_photo is None:
         return JSONResponse({"ok": False, "message": "Choose a photo first."}, status_code=400)
@@ -506,6 +513,13 @@ async def send(
     config_store.save_conversion_settings(
         active["id"], fit, dither, orientation, brightness, contrast, saturation
     )
+    # Persisted only now, not the moment a photo was chosen: a choice
+    # that was never actually sent (never pressed Send, it failed, it
+    # got cancelled) has no business surviving a restart and being shown
+    # again later as if it were what the frame currently displays --
+    # that's confusing in exactly the way this app most wants to avoid
+    # (looking broken when it's actually just showing stale intent).
+    config_store.save_staged_photo(active["id"], staged_photo)
     # Records the frame's own next_refresh as of this confirmed-successful
     # send (the last value this app happens to know, not a fresh fetch --
     # same economy ha-fraimic's own resend guard uses), so the resend

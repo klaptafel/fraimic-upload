@@ -331,10 +331,36 @@ def test_each_frame_keeps_its_own_staged_photo(monkeypatch):
         assert client.get("/api/status").json()["has_staged_photo"] is False
 
 
-def test_staged_photo_survives_a_restart(monkeypatch):
+def test_a_merely_previewed_photo_does_not_survive_a_restart(monkeypatch):
+    """A photo that was only ever staged/previewed, never successfully
+    sent, must NOT still be there after a restart (a fresh TestClient's
+    own lifespan run, like a real container restart) -- otherwise
+    reopening the app later would show a photo that was never actually
+    sent, looking like it's what the frame currently displays when it
+    isn't (confusing in exactly the way this app most wants to avoid)."""
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+
+    with TestClient(app) as client:
+        status = client.get("/api/status").json()
+    assert status["has_staged_photo"] is False
+
+
+def test_a_successfully_sent_photo_survives_a_restart(monkeypatch):
     """The whole point of updating this add-on shouldn't silently discard
-    whatever photo was staged -- a fresh TestClient (its own lifespan run,
-    like a real container restart) must still see it."""
+    the photo actually on the frame -- a fresh TestClient (its own
+    lifespan run, like a real container restart) must still see it."""
+
+    async def fake_upload_image(session, host, bin_data):
+        return {}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
     with TestClient(app) as client:
         configured = _configure_fake_frame(client, monkeypatch)
         client.post(
@@ -342,6 +368,7 @@ def test_staged_photo_survives_a_restart(monkeypatch):
             files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
             data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
         )
+        client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
 
     with TestClient(app) as client:
         status = client.get("/api/status").json()
