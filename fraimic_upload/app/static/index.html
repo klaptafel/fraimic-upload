@@ -31,7 +31,10 @@
     --screen: #ded6ce;
     --warn: #b45309;
     --error: #dc2626;
-    --ok: #16a34a;
+    /* A darker green than the obvious #16a34a -- that one is only
+       ~3.3:1 against this card's white, short of WCAG AA's 4.5:1 for
+       normal text. This shade clears it (~5:1). */
+    --ok: #15803d;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -42,6 +45,13 @@
       --border: rgba(247, 242, 242, 0.14);
       --bezel: #000000;
       --screen: #3a3a3a;
+      /* The light-mode warn/error/ok hues, reused as-is here before,
+         read at well under WCAG AA's 4.5:1 against this dark surface
+         (error ~2.7:1, warn ~2.6:1, ok ~4.0:1) -- lighter versions of
+         the same hues instead, each checked to clear 4.5:1. */
+      --warn: #fbbf24;
+      --error: #f87171;
+      --ok: #4ade80;
     }
   }
   * { box-sizing: border-box; }
@@ -73,6 +83,7 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 1rem;
+    transition: opacity 0.35s ease;
   }
   .card + .card { margin-top: 0.8rem; }
 
@@ -143,11 +154,12 @@
   }
   #resetSlidersBtn { display: block; margin-top: 0.5rem; }
 
-  /* Frame info card: what's connected, its battery/sync freshness at a
-     glance, and everything else behind one disclosure -- see the
-     design critique this was built from (information architecture,
-     not just visuals): glanceable facts stay outside, diagnostics stay
-     behind a tap. */
+  /* Frame identity: just enough to tell frames apart and see that one's
+     reachable -- name and a battery/sync-freshness glance line.
+     Everything else (settings you'd rarely touch, diagnostics you'd
+     rarely need) lives in its own card below the main photo/send flow,
+     not here -- see #photoSettingsDetails/#frameSettingsDetails/
+     #frameInfoDetails. */
   .frame-summary { font-size: 0.92rem; }
   .frame-sync {
     display: flex;
@@ -159,12 +171,19 @@
   }
   .frame-sync.warn { color: var(--warn); }
   .frame-sync svg { width: 15px; height: 15px; flex: none; }
-  #frameCard details { margin-top: 0.6rem; }
-  #frameCard summary {
+
+  /* Shared look for every collapsed-by-default settings/details card
+     below the main flow (crop/dithering/orientation aren't "advanced",
+     they're just photo/frame preferences someone rarely needs to
+     touch -- hence disclosure, not a label implying expertise). */
+  .card > details > summary {
     cursor: pointer;
     font-size: 0.85rem;
+    font-weight: 600;
     color: var(--ink-muted);
   }
+  .card > details[open] > summary { margin-bottom: 0.7rem; }
+
   #frameDetails {
     margin: 0.6rem 0 0;
     font-size: 0.85rem;
@@ -172,8 +191,11 @@
   #frameDetails div { display: flex; justify-content: space-between; padding: 0.2rem 0; gap: 1rem; }
   #frameDetails dt { color: var(--ink-muted); }
   #frameDetails dd { margin: 0; text-align: right; }
-  #rescanBtn { margin-top: 0.7rem; }
   #activityBtn { margin-top: 0.6rem; }
+
+  .rename-row { display: flex; gap: 0.5rem; margin-top: 0.25rem; }
+  .rename-row input { flex: 1; }
+  .rename-row button { width: auto; flex: none; }
 
   /* Activity dialog: native <dialog> for the free backdrop/Esc-to-close/
      focus-trap behavior, no hand-rolled overlay needed. */
@@ -211,22 +233,6 @@
   #activityLog li.kind-online .activity-message { color: var(--ok); }
   #activityEmpty { color: var(--ink-muted); font-size: 0.85rem; margin: 0 0 1rem; }
 
-  /* Crop/dithering/orientation + the enhancement sliders: tucked away by
-     default so the main flow stays "choose a photo, send it" -- most
-     uploads need none of this, it's for dialing in one that doesn't look
-     right. */
-  #advancedDetails {
-    margin-top: 0.8rem;
-    border-top: 1px solid var(--border);
-    padding-top: 0.6rem;
-  }
-  #advancedDetails summary {
-    cursor: pointer;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--ink-muted);
-  }
-
   .file-picker {
     display: block;
     margin-top: 0.8rem;
@@ -239,6 +245,19 @@
     font-size: 0.9rem;
   }
   .file-picker input { display: none; }
+  .file-picker.disabled { opacity: 0.5; pointer-events: none; }
+
+  #sendCaption {
+    text-align: center;
+    margin-top: 0.6rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+    min-height: 1.3em;
+  }
+  /* The one state that needs the person to actually do something
+     physical (tap the frame) -- given the accent color so it doesn't
+     read as just another passive status line. */
+  #sendCaption.waking { color: var(--accent); }
 
   /* The frame mockup: a wood-toned frame around a generous off-white
      passepartout mat, with the actual screen inset well within it -- a
@@ -307,6 +326,72 @@
     font-size: 0.85rem;
   }
   #frameEmpty svg { width: 34px; height: 34px; margin-bottom: 0.4rem; opacity: 0.6; }
+
+  /* Send overlay: animates the real mockup and the real staged photo
+     that are already on screen, instead of popping up a separate
+     generic spinner -- while sending, the rest of the page dims and
+     stops responding to clicks so this is the one thing to look at. */
+  body.send-active #frameTabs,
+  body.send-active .card:not(#heroCard) {
+    opacity: 0.3;
+    pointer-events: none;
+  }
+  #frameTabs { transition: opacity 0.35s ease; }
+
+  #frameScreen.fx-sending::after,
+  #frameScreen.fx-waking::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(100deg,
+      transparent 20%, rgba(255, 255, 255, 0.4) 48%, rgba(255, 255, 255, 0.4) 52%, transparent 80%);
+    background-size: 240% 100%;
+    animation: frame-sweep 1.7s ease-in-out infinite;
+  }
+  @keyframes frame-sweep {
+    0% { background-position: 160% 0; }
+    100% { background-position: -60% 0; }
+  }
+  /* Asleep, not busy -- a slower sweep and a dimmed, desaturated photo
+     underneath it, same idea as a screen left idle. */
+  #frameScreen.fx-waking::after { animation-duration: 2.6s; }
+  #frameScreen.fx-waking #preview,
+  #frameScreen.fx-waking #frameEmpty {
+    filter: grayscale(70%) brightness(0.55);
+    transition: filter 0.6s ease;
+  }
+  #tapHint {
+    display: none;
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 15%;
+    color: #fff;
+    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6));
+    transform: translate(-50%, -50%);
+    animation: tap-bounce 1.3s ease-in-out infinite;
+  }
+  #frameScreen.fx-waking #tapHint { display: block; }
+  @keyframes tap-bounce {
+    0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.85; }
+    50% { transform: translate(-50%, -42%) scale(1.15); opacity: 1; }
+  }
+  #doneBadge {
+    position: absolute;
+    right: 6%;
+    bottom: 4%;
+    width: 14%;
+    max-width: 32px;
+    box-sizing: border-box;
+    padding: 7%;
+    color: #fff;
+    background: var(--ok);
+    border-radius: 50%;
+    opacity: 0;
+    transform: scale(0.4);
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+  #doneBadge.show { opacity: 1; transform: scale(1); }
 
   /* The real frame's own status LED: centered in the bottom mat strip
      (confirmed against a real unit -- not the bottom-right corner, that's
@@ -405,14 +490,9 @@
     <div id="frameCard" class="card">
       <div id="frameSummary" class="frame-summary"></div>
       <div id="frameSync" class="frame-sync"></div>
-      <details>
-        <summary>Frame details</summary>
-        <dl id="frameDetails"></dl>
-      </details>
-      <button id="activityBtn" type="button" class="link">Activity</button>
     </div>
 
-    <div class="card">
+    <div id="heroCard" class="card">
       <div id="frameMockupWrap">
         <div id="frameMockup">
           <div id="frameMat">
@@ -422,61 +502,84 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="M21 15l-5-5L5 19"/></svg>
                 <div>Choose a photo to preview it here</div>
               </div>
+              <svg id="tapHint" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M9 11.5V6a1.5 1.5 0 0 1 3 0v4.2M12 10.2V5a1.5 1.5 0 0 1 3 0v5.2M15 10.3V7a1.5 1.5 0 0 1 3 0v6c0 3.3-2 6-5.5 6S6 19 6 15.3v-2.8a1.3 1.3 0 0 1 2.5-.4l.8 1.4"/>
+              </svg>
             </div>
             <div id="frameLed"></div>
+            <svg id="doneBadge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+              <path d="M5 13l4 4L19 7"/>
+            </svg>
           </div>
         </div>
       </div>
       <div id="previewStatus"></div>
+      <div id="sendCaption" aria-live="polite"></div>
 
       <label class="file-picker" for="fileInput">
         Choose a photo
         <input type="file" id="fileInput" accept="image/*">
       </label>
 
-      <details id="advancedDetails">
-        <summary>Advanced</summary>
-        <label>Crop
-          <select id="fit">
-            <option value="fill">Fill frame (crop photo)</option>
-            <option value="fit">Show full photo (no crop)</option>
-          </select>
-        </label>
-        <label>Dithering
-          <select id="dither">
-            <option value="atkinson">Atkinson</option>
-            <option value="floyd_steinberg">Floyd-Steinberg</option>
-            <option value="ordered">Ordered</option>
-            <option value="burkes">Burkes</option>
-            <option value="stucki">Stucki</option>
-            <option value="sierra">Sierra</option>
-            <option value="sierra_lite">Sierra Lite</option>
-            <option value="jarvis_judice_ninke">Jarvis-Judice-Ninke</option>
-            <option value="none">None</option>
-          </select>
-        </label>
-        <label>Orientation
-          <select id="orientation">
-            <option value="portrait">Portrait</option>
-            <option value="landscape">Landscape</option>
-          </select>
-        </label>
-
-        <label class="slider-label">Brightness <span id="brightnessValue" class="slider-value">1.00</span>
-          <input type="range" id="brightness" min="0.5" max="1.5" step="0.05" value="1.0">
-        </label>
-        <label class="slider-label">Contrast <span id="contrastValue" class="slider-value">1.00</span>
-          <input type="range" id="contrast" min="0.5" max="1.5" step="0.05" value="1.0">
-        </label>
-        <label class="slider-label">Saturation <span id="saturationValue" class="slider-value">1.00</span>
-          <input type="range" id="saturation" min="0.5" max="1.5" step="0.05" value="1.0">
-        </label>
-        <button id="resetSlidersBtn" type="button" class="link">Reset to 1.00 / 1.00 / 1.00</button>
-      </details>
-
       <p><button id="sendBtn" disabled>Send to frame</button></p>
-      <div id="status"></div>
+      <div id="status" aria-live="polite"></div>
     </div>
+
+    <details id="photoSettingsDetails" class="card">
+      <summary>Photo settings</summary>
+      <label>Crop
+        <select id="fit">
+          <option value="fill">Fill frame (crop photo)</option>
+          <option value="fit">Show full photo (no crop)</option>
+        </select>
+      </label>
+      <label>Dithering
+        <select id="dither">
+          <option value="atkinson">Atkinson</option>
+          <option value="floyd_steinberg">Floyd-Steinberg</option>
+          <option value="ordered">Ordered</option>
+          <option value="burkes">Burkes</option>
+          <option value="stucki">Stucki</option>
+          <option value="sierra">Sierra</option>
+          <option value="sierra_lite">Sierra Lite</option>
+          <option value="jarvis_judice_ninke">Jarvis-Judice-Ninke</option>
+          <option value="none">None</option>
+        </select>
+      </label>
+
+      <label class="slider-label">Brightness <span id="brightnessValue" class="slider-value">1.00</span>
+        <input type="range" id="brightness" min="0.5" max="1.5" step="0.05" value="1.0">
+      </label>
+      <label class="slider-label">Contrast <span id="contrastValue" class="slider-value">1.00</span>
+        <input type="range" id="contrast" min="0.5" max="1.5" step="0.05" value="1.0">
+      </label>
+      <label class="slider-label">Saturation <span id="saturationValue" class="slider-value">1.00</span>
+        <input type="range" id="saturation" min="0.5" max="1.5" step="0.05" value="1.0">
+      </label>
+      <button id="resetSlidersBtn" type="button" class="link">Reset to 1.00 / 1.00 / 1.00</button>
+    </details>
+
+    <details id="frameSettingsDetails" class="card">
+      <summary>Frame settings</summary>
+      <label>Name
+        <div class="rename-row">
+          <input id="renameInput" placeholder="e.g. Living room">
+          <button id="renameSaveBtn" type="button" class="secondary">Save</button>
+        </div>
+      </label>
+      <label>Orientation
+        <select id="orientation">
+          <option value="portrait">Portrait</option>
+          <option value="landscape">Landscape</option>
+        </select>
+      </label>
+    </details>
+
+    <details id="frameInfoDetails" class="card">
+      <summary>Frame details</summary>
+      <dl id="frameDetails"></dl>
+      <button id="activityBtn" type="button" class="link">Activity</button>
+    </details>
   </div>
 
   <dialog id="activityDialog">
@@ -493,6 +596,10 @@ let hasStagedPhoto = false;
 // the frame mockup's rotation without needing another /api/status round
 // trip just to learn the panel size again.
 let currentPanelSize = null;
+// Tracked so the rename form can target the right frame without a
+// separate lookup -- refreshStatus keeps this in sync with whichever
+// frame is active.
+let currentFrameId = null;
 
 // Real overall-frame and screen dimensions per panel size. marginX/marginY
 // come from fraimic.com's own product copy ("14x18x1 frame / 13.3 display",
@@ -549,6 +656,60 @@ function setLed(state) {
   const el = $("frameLed");
   el.classList.toggle("on", state === "online");
   el.classList.toggle("processing", state === "processing");
+}
+
+let sendOverlayCloseTimer = null;
+
+// Drives the send journey by animating the real mockup and the real
+// staged photo already on screen -- a sweep across the screen while
+// actively sending, a dimmed/grayed photo with a tap hint while waiting
+// out an asleep frame (the one state that needs the person to actually
+// do something), then a checkmark that settles back to normal. Also
+// dims and disables the rest of the page (see the "send-active" CSS)
+// so this is the one thing to look at while it's happening.
+function setSendOverlay(phase) {
+  document.body.classList.toggle(
+    "send-active", phase === "sending" || phase === "waking" || phase === "done"
+  );
+  $("frameScreen").classList.toggle("fx-sending", phase === "sending");
+  $("frameScreen").classList.toggle("fx-waking", phase === "waking");
+  $("doneBadge").classList.toggle("show", phase === "done");
+  setLed(
+    phase === "sending" || phase === "waking" ? "processing" : phase === "done" ? "online" : "hidden"
+  );
+
+  const captions = {
+    sending: "Sending to your frame…",
+    waking: "Your frame seems to be asleep — tap it to wake it up.",
+    done: "Sent.",
+  };
+  $("sendCaption").textContent = captions[phase] || "";
+  $("sendCaption").className = phase === "waking" ? "waking" : "";
+
+  if (sendOverlayCloseTimer) {
+    clearTimeout(sendOverlayCloseTimer);
+    sendOverlayCloseTimer = null;
+  }
+  if (phase === "done") {
+    // Settles back to the normal, undimmed page on its own -- no extra
+    // tap needed to dismiss a successful send.
+    sendOverlayCloseTimer = setTimeout(() => setSendOverlay(null), 1300);
+  }
+}
+
+let sendProgressTimer = null;
+
+// Polled only while /api/send's own request is still in flight (see the
+// sendBtn handler below) -- that single blocking call can't otherwise
+// say mid-flight whether it's still just slow or genuinely waiting out
+// an unreachable frame.
+function pollSendProgress() {
+  fetch("api/send_progress")
+    .then((res) => res.json())
+    .then((data) => {
+      if (data.phase === "waking") setSendOverlay("waking");
+    })
+    .catch(() => {});
 }
 
 const BATTERY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 10v4" stroke-linecap="round"/></svg>';
@@ -751,6 +912,9 @@ async function refreshStatus() {
     }
 
     renderFrameTabs(data);
+    currentFrameId = data.active_frame_id;
+    const activeFrame = data.frames.find((f) => f.id === data.active_frame_id);
+    $("renameInput").value = activeFrame ? activeFrame.name : "";
     $("frameSummary").textContent = data.panel_size
       ? `${data.panel_size}" frame at ${data.host.replace(/^https?:\/\//, "")}`
       : `Frame at ${data.host.replace(/^https?:\/\//, "")}`;
@@ -833,11 +997,14 @@ $("resetSlidersBtn").addEventListener("click", () => {
 
 $("sendBtn").addEventListener("click", async () => {
   $("sendBtn").disabled = true;
+  $("fileInput").disabled = true;
+  $("fileInput").parentElement.classList.add("disabled");
+  setStatus("status", "", "");
+  setSendOverlay("sending");
   // If the frame is asleep, the server itself waits it out (retrying for
-  // up to 10 minutes) instead of failing right away -- so this status
-  // line may need to stay up a lot longer than a normal send.
-  setStatus("status", "Converting and sending... (if the frame is asleep, this waits for it to wake up)", "");
-  setLed("processing");
+  // up to 10 minutes) instead of failing right away -- pollSendProgress
+  // is what notices that and switches the overlay to "waking".
+  sendProgressTimer = setInterval(pollSendProgress, 1000);
 
   const opts = currentOptions();
   const body = new FormData();
@@ -851,21 +1018,27 @@ $("sendBtn").addEventListener("click", async () => {
   try {
     const res = await fetch("api/send", { method: "POST", body });
     const data = await res.json();
-    setLed(data.online ? "online" : "hidden");
     if (data.ok) {
+      setSendOverlay("done");
       setStatus("status", "Sent to the frame.", "ok");
       if (data.preview_png_base64) {
         $("preview").src = "data:image/png;base64," + data.preview_png_base64;
       }
     } else {
+      setSendOverlay(null);
+      setLed(data.online ? "online" : "hidden");
       setStatus("status", data.message || "Something went wrong.", "error");
     }
   } catch (err) {
     // Tells us nothing about the frame itself (this app's own server
     // couldn't be reached) -- leave the LED as it was rather than guess.
+    setSendOverlay(null);
     setStatus("status", "Could not reach this app's own server.", "error");
   } finally {
+    clearInterval(sendProgressTimer);
     $("sendBtn").disabled = !hasStagedPhoto;
+    $("fileInput").disabled = false;
+    $("fileInput").parentElement.classList.remove("disabled");
   }
 });
 
@@ -955,6 +1128,16 @@ async function activateFrame(frameId) {
   await fetch("api/activate_frame", { method: "POST", body });
   await refreshStatus();
 }
+
+$("renameSaveBtn").addEventListener("click", async () => {
+  const name = $("renameInput").value.trim();
+  if (!name || !currentFrameId) return;
+  const body = new FormData();
+  body.append("frame_id", currentFrameId);
+  body.append("name", name);
+  await fetch("api/rename_frame", { method: "POST", body });
+  await refreshStatus();
+});
 
 $("activityBtn").addEventListener("click", openActivityLog);
 $("closeActivityBtn").addEventListener("click", () => $("activityDialog").close());

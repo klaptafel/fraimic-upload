@@ -505,8 +505,11 @@ def test_send_logs_a_sent_entry_on_success(monkeypatch):
         client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
 
         entries = client.get("/api/activity_log").json()["entries"]
-    assert len(entries) == 1
+    # Newest first: the "sending" attempt logged at the start of the call
+    # is still there too, alongside the "sent" outcome.
+    assert len(entries) == 2
     assert entries[0]["kind"] == "sent"
+    assert entries[1]["kind"] == "sending"
 
 
 def test_send_logs_a_failed_entry_on_frame_error(monkeypatch):
@@ -527,9 +530,10 @@ def test_send_logs_a_failed_entry_on_frame_error(monkeypatch):
         client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
 
         entries = client.get("/api/activity_log").json()["entries"]
-    assert len(entries) == 1
+    assert len(entries) == 2
     assert entries[0]["kind"] == "send_failed"
     assert entries[0]["message"] == "the frame said no"
+    assert entries[1]["kind"] == "sending"
 
 
 def test_send_success_reports_online_and_persists_it(monkeypatch):
@@ -574,7 +578,7 @@ def test_send_frame_error_still_reports_online_true(monkeypatch):
 
 
 def test_send_unreachable_reports_online_false(monkeypatch):
-    async def fake_upload_waiting_for_frame(session, host, bin_data):
+    async def fake_upload_waiting_for_frame(session, host, bin_data, on_waiting=None):
         raise TimeoutError()
 
     monkeypatch.setattr(
@@ -593,6 +597,64 @@ def test_send_unreachable_reports_online_false(monkeypatch):
 
         status = client.get("/api/status").json()
     assert status["online"] is False
+
+
+def test_send_progress_is_none_without_a_configured_frame():
+    with TestClient(app) as client:
+        res = client.get("/api/send_progress")
+    assert res.json() == {"phase": None}
+
+
+def test_send_progress_is_cleared_again_once_send_finishes(monkeypatch):
+    async def fake_upload_image(session, host, bin_data):
+        return {}
+
+    monkeypatch.setattr("fraimic_upload.app.main.frame_api.upload_image", fake_upload_image)
+
+    with TestClient(app) as client:
+        _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+
+        # upload_image resolved immediately (no retrying needed), so by
+        # the time /api/send has returned there's nothing left to poll.
+        res = client.get("/api/send_progress")
+    assert res.json() == {"phase": None}
+
+
+def test_send_progress_reports_waking_once_the_frame_proves_unreachable(monkeypatch):
+    from fraimic_upload.app import main as main_module
+
+    # /api/send's own response only arrives once upload_waiting_for_frame
+    # is done retrying entirely -- by then send_progress has already been
+    # cleared in /api/send's own finally. The only place to observe the
+    # "waking" phase actually land is from inside on_waiting itself,
+    # while that request is still in flight.
+    seen: dict = {}
+
+    async def fake_upload_waiting_for_frame(session, host, bin_data, on_waiting=None):
+        if on_waiting is not None:
+            on_waiting()
+            seen.update(main_module.app.state.send_progress.get(configured["frame_id"], {}))
+        raise TimeoutError()
+
+    monkeypatch.setattr(
+        "fraimic_upload.app.main.frame_api.upload_waiting_for_frame", fake_upload_waiting_for_frame
+    )
+
+    with TestClient(app) as client:
+        configured = _configure_fake_frame(client, monkeypatch)
+        client.post(
+            "/api/preview",
+            files={"file": ("photo.jpg", _fake_photo_bytes(), "image/jpeg")},
+            data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"},
+        )
+        client.post("/api/send", data={"fit": "fill", "dither": "atkinson", "orientation": "portrait"})
+    assert seen.get("phase") == "waking"
 
 
 def test_activity_log_is_scoped_to_the_active_frame(monkeypatch):

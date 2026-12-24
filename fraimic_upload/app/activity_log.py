@@ -18,7 +18,9 @@ from typing import Literal, TypedDict
 from . import config_store
 from .const import ACTIVITY_LOG_MAX_ENTRIES
 
-EventKind = Literal["sent", "send_failed", "auto_resend", "auto_resend_failed", "online", "offline"]
+EventKind = Literal[
+    "sending", "sent", "send_failed", "auto_resend", "auto_resend_failed", "online", "offline"
+]
 
 
 class LogEntry(TypedDict):

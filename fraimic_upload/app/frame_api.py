@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from aiohttp import ClientError, ClientSession
@@ -188,14 +189,27 @@ async def upload_image(session: ClientSession, host: str, bin_data: bytes) -> di
     raise last_error
 
 
-async def upload_waiting_for_frame(session: ClientSession, host: str, bin_data: bytes) -> dict[str, Any]:
+async def upload_waiting_for_frame(
+    session: ClientSession,
+    host: str,
+    bin_data: bytes,
+    on_waiting: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     """Upload, retrying at WAKE_WAIT_INTERVAL_SECONDS until the frame
     wakes up on its own (a tap or its own refresh schedule -- never an
     incoming request) or WAKE_WAIT_TIMEOUT_SECONDS elapses, whichever
     comes first -- so a send started while the frame happens to be asleep
     waits it out instead of failing immediately and needing a manual
     retry once it's awake. Ported from ha-fraimic's own
-    media_player._upload_waiting_for_frame."""
+    media_player._upload_waiting_for_frame.
+
+    on_waiting, if given, fires once per retry -- i.e. only once this
+    function's own first attempt (which already includes upload_image's
+    short internal retries) has failed, meaning the frame is genuinely
+    unreachable rather than just slow. A plain callback, not a direct
+    state write, so this module stays free of any caller's own app state
+    (main.py uses it to update a per-frame progress dict for /api/send
+    to poll)."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WAKE_WAIT_TIMEOUT_SECONDS
     while True:
@@ -204,4 +218,6 @@ async def upload_waiting_for_frame(session: ClientSession, host: str, bin_data: 
         except (ClientError, TimeoutError):
             if loop.time() >= deadline:
                 raise
+            if on_waiting is not None:
+                on_waiting()
             await asyncio.sleep(WAKE_WAIT_INTERVAL_SECONDS)

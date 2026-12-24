@@ -63,6 +63,12 @@ async def _lifespan(app: FastAPI):
         for f in config_store.list_frames()
         if (photo := config_store.load_staged_photo(f["id"])) is not None
     }
+    # In-memory only, per frame id -- whether /api/send is currently
+    # waiting on an unreachable (likely sleeping) frame, for the
+    # frontend's own send-overlay to poll via /api/send_progress. Cleared
+    # the moment that send call ends (success or failure), so a frame
+    # with nothing in flight simply has no entry.
+    app.state.send_progress = {}
     app.state.resend_guard_task = asyncio.create_task(_resend_guard_loop(app))
     try:
         yield
@@ -450,9 +456,18 @@ async def send(
             {"ok": False, "message": "Could not read this as an image."}, status_code=400
         )
 
+    # Logged as its own entry, separate from the "sent"/"send_failed"
+    # outcome below -- so Activity shows the attempt itself, not only
+    # whatever it eventually resolved to.
+    activity_log.add(active["id"], "sending", "Sending to frame.")
+    app.state.send_progress[active["id"]] = {"phase": "sending"}
+
+    def _mark_waiting() -> None:
+        app.state.send_progress[active["id"]] = {"phase": "waking"}
+
     session: aiohttp.ClientSession = app.state.session
     try:
-        await frame_api.upload_waiting_for_frame(session, active["host"], bin_data)
+        await frame_api.upload_waiting_for_frame(session, active["host"], bin_data, on_waiting=_mark_waiting)
     except frame_api.FrameError as err:
         # The frame answered (with an error), so it's awake -- only the
         # ClientError/TimeoutError case below means genuinely unreachable.
@@ -463,6 +478,8 @@ async def send(
         activity_log.record_reachability(active["id"], online=False)
         activity_log.add(active["id"], "send_failed", _UNREACHABLE_MESSAGE)
         return JSONResponse({"ok": False, "online": False, "message": _UNREACHABLE_MESSAGE}, status_code=502)
+    finally:
+        app.state.send_progress.pop(active["id"], None)
 
     config_store.save_conversion_settings(
         active["id"], fit, dither, orientation, brightness, contrast, saturation
@@ -484,3 +501,16 @@ async def send(
             "preview_png_base64": base64.b64encode(preview_png).decode("ascii"),
         }
     )
+
+
+@app.get("/api/send_progress")
+async def send_progress() -> dict[str, Any]:
+    """Polled by the frontend's send-overlay (only while its own
+    /api/send request is still in flight) to tell "still trying to reach
+    the frame" apart from "the frame is unreachable and we're now
+    waiting out its own wake cycle" -- /api/send's single blocking
+    response can't carry that mid-flight on its own."""
+    active = config_store.get_active_frame()
+    if active is None:
+        return {"phase": None}
+    return app.state.send_progress.get(active["id"], {"phase": None})
